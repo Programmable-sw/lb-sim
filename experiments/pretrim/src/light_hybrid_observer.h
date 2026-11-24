@@ -13,6 +13,7 @@ map<string,deque<pair<simtime_picosec,uint64_t>>> light_control_fifo;
 map<string,uint64_t> light_control_bytes,light_control_peaks;
 map<string,double> light_control_wait;
 void light_observe_mmu(const string&owner,int ingress,uint64_t occupancy,uint64_t xoff,uint64_t headroom){
+ vd_observe_mmu(owner);
  auto&v=light_pgs[make_pair(owner,ingress)];v.peak=max(v.peak,occupancy);v.headroom_peak=max(v.headroom_peak,headroom);v.margin=min(v.margin,(int64_t)xoff-(int64_t)occupancy);
 }
 void light_observe_hop(shared_ptr<SimPacket>p,const string&hop,simtime_picosec enqueued){
@@ -26,11 +27,20 @@ void light_observe_hop(shared_ptr<SimPacket>p,const string&hop,simtime_picosec e
 static string light_text(const string&f,const string&key){string k="\""+key+"\":\"";auto a=f.find(k);if(a==string::npos)return "";a+=k.size();return f.substr(a,f.find('"',a)-a);}
 static uint64_t light_number(const string&f,const string&key){string k="\""+key+"\":";auto a=f.find(k);return a==string::npos?0:stoull(f.substr(a+k.size()));}
 static bool light_emit(const string&e){
+ if(e.compare(0,9,"adaptive_")==0)return true;
+ if(hybrid_common_window_cc&&(e=="window_cc_profile"||e=="artifact_qp_initial_config"||e=="artifact_nack_feedback"))return true;
+ if(pretrim_event_resume&&(e=="host_consume_rate"||e=="nic_consume_resume"||e=="nic_consume_pause"))return true;
+ if(e.find("pretrim_fc_")==0)return true;
  if(e.compare(0,9,"artifact_")==0)return true;
- static const set<string>keep={"ops_config","ops_entropy_select","special_xoff","pretrim_mark","common_cc_config","common_nack_cc","common_ack_cc","common_cwnd_block","config","resolved_config","hybrid_qp_config","traffic_input","host_consume_config","summary","budget_status","switch_budget","pg_budget","pause_summary","role_summary","retransmit_breakdown","jct_summary","round_start","round_complete","job_complete","flow_complete","receiver_audit_summary","nic_receiver_summary","path","PFC_RX","PFC_TX","NIC_PFC_RX","upstream_pfc_expire","leaf_pfc_expire","switch_mmu_xoff","switch_mmu_xon","switch_mmu_refresh","TRIM_FIRST","trim","admission_drop","headroom_violation","control_drop","link_down","link_up","diagnostic_data_impairment"};
+ static const set<string>keep={"host_consume_rate","nic_consume_pause","nic_consume_resume","trim_gate_open","ops_config","ops_entropy_select","special_xoff","pretrim_mark","common_cc_config","common_nack_cc","common_ack_cc","common_cwnd_block","config","resolved_config","hybrid_qp_config","traffic_input","host_consume_config","summary","budget_status","switch_budget","pg_budget","pause_summary","role_summary","retransmit_breakdown","jct_summary","round_start","round_complete","job_complete","flow_complete","receiver_audit_summary","nic_receiver_summary","path","PFC_RX","PFC_TX","NIC_PFC_RX","upstream_pfc_expire","leaf_pfc_expire","switch_mmu_xoff","switch_mmu_xon","switch_mmu_refresh","TRIM_FIRST","trim","admission_drop","headroom_violation","control_drop","link_down","link_up","diagnostic_data_impairment"};
  return keep.count(e)||(e.size()>=7&&e.compare(e.size()-7,7,"summary")==0)||e=="hybrid_trim_decision"||e=="switch_admission"||e=="nic_pfc_xoff"||e=="nic_pfc_xon"||e=="header_arrive";
 }
 static bool light_needs(const string&e){
+ if(event_victim_diagnostics&&(e=="ecn_mark"||e=="cnp_decision"||e=="cnp_send"||e=="cnp_arrive"))return true;
+ if(blocked_long_diagnostics){
+  static const set<string> audit={"pacing_reserve","pacing_dequeue","nic_pacing_wait","nic_rx_consume","rate_change","window_block","send_eligibility_block","mp_available_window_block","unordered_descriptor_block"};
+  if(audit.count(e))return true;
+ }
  if(!light_summary||light_emit(e))return true;
  static const set<string>observe={"packet_path","packet_send","ack_arrive","source_packet_tx","rx_unique_admit","rx_window_overflow","nack_send","nack_arrive","port_enqueue","tx_start","packet_hop_tx_start","header_arrive","rto","retransmit","retransmit_tx","payload_deliver","duplicate_payload_arrive","nic_control_process_enqueue","nic_control_process_complete","nic_control_process_drop","hybrid_trim_decision"};
  return observe.count(e)||e=="unordered_application_available"||e=="application_available";
@@ -60,6 +70,8 @@ void light_observe(simtime_picosec at,const string&e,const string&f){
  }
 }
 void emit_light_summary(){
+ emit_dcqcn_mlx_summary();
+ emit_dcqcn_pacing_summary();
  cout<<fixed<<setprecision(6)<<"{\"event\":\"light_execution_summary\",\"dispatched_events\":"<<light_dispatched_events<<",\"physical_source_data_packets\":"<<light_physical_data_packets<<",\"physical_data_hop_starts\":"<<light_physical_data_hops<<",\"unresolved_qp_counter_events\":"<<light_unresolved_qp_counter_events<<",\"sender_resource_peaks_sampled\":"<<(light_summary?"true":"false")<<",\"sender_resource_sample_interval_us\":10}\n";
  for(auto&x:light_hops){auto&v=x.second;cout<<"{\"event\":\"light_qp_link_summary\",\"flow\":\""<<x.first.first<<"\",\"link\":\""<<x.first.second<<"\",\"physical_hop_starts\":"<<v.starts<<",\"retransmit_hop_starts\":"<<v.retries<<",\"header_hop_starts\":"<<v.headers<<",\"queue_wait_sum_us\":"<<v.wait<<",\"max_packet_queue_wait_us\":"<<v.max_wait<<",\"packet_pause_wait_sum_us\":"<<v.pause<<"}\n";}
  for(auto&x:light_pgs){auto&v=x.second;cout<<"{\"event\":\"light_mmu_ingress_summary\",\"switch\":\""<<x.first.first<<"\",\"ingress\":"<<x.first.second<<",\"peak_bytes\":"<<v.peak<<",\"headroom_peak_bytes\":"<<v.headroom_peak<<",\"min_margin_bytes\":"<<v.margin<<"}\n";}

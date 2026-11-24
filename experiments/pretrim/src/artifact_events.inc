@@ -1,7 +1,8 @@
 // Included inside Experiment. All callbacks below run at actual sender feedback.
 bool artifact_qp(int id)const{
+ if(independent_window_cc&&unordered_enabled)return true;
  if(!artifact_lb_enabled||!unordered_enabled)return false;
- if(hybrid_qp_enabled)return flows.at(id).role!=ROLE_BACKGROUND;
+ if(hybrid_qp_enabled)return hybrid_common_window_cc||flows.at(id).role!=ROLE_BACKGROUND;
  return qp_protocol(id)=="mprdma"||qp_protocol(id)=="reps"||(qp_protocol(id)=="dcqcn"&&artifact_cc_name=="nscc");
 }
 map<int,unique_ptr<pretrim::ArtifactReps>> artifact_reps;
@@ -11,7 +12,7 @@ map<int,unique_ptr<pretrim::ArtifactNscc>> artifact_nscc;
 map<int,uint64_t> artifact_random_state;
 map<int,uint32_t> artifact_last_entropy;
 map<int,uint64_t> artifact_base_rtt;
-pretrim::NativeAckEchoLedger artifact_echoes;
+pretrim::NativeAckEchoLedger artifact_echoes, window_cc_echoes;
 uint64_t artifact_cc_window(int id)const{
  return artifact_cc_name=="nscc"?artifact_nscc.at(id)->window_bytes():artifact_dctcp.at(id)->window_bytes();
 }
@@ -19,10 +20,13 @@ void artifact_init(int id){
  if(!artifact_qp(id))return;
  flows[id].qp_config.cc=artifact_cc_name;
  artifact_random_state[id]=mix64(uint64_t(seed)^uint64_t(id)<<32^0x4152544946414354ULL);
- artifact_base_rtt[id]=12000000;
- artifact_reps[id].reset(new pretrim::ArtifactReps(8,600000/PAYLOAD,artifact_reps_freeze_ps));
- if(artifact_cc_name=="nscc")artifact_nscc[id].reset(new pretrim::ArtifactNscc(PAYLOAD,12000000,400,50));
+ artifact_base_rtt[id]=pretrim::NETWORK_RTT_PS;
+ artifact_reps[id].reset(new pretrim::ArtifactReps(8,pretrim::network_bdp_packets(WIRE),artifact_reps_freeze_ps));
+ if(artifact_cc_name=="nscc")artifact_nscc[id].reset(new pretrim::ArtifactNscc(PAYLOAD,pretrim::NETWORK_RTT_PS,pretrim::NETWORK_RATE_GBPS,50));
+ else if(reps_mprdma_window_profile)artifact_dctcp[id].reset(new pretrim::ArtifactDctcp(151,WIRE,4,pretrim::NETWORK_BDP_BYTES*3/2,HEADER_WIRE,reps_window_iw_bdp?pretrim::NETWORK_BDP_BYTES:0));
  else artifact_dctcp[id].reset(new pretrim::ArtifactDctcp(50,PAYLOAD));
+ if(reps_mprdma_window_profile)LIGHT_TRACE("window_cc_profile","\"profile\":\"reps-mprdma\",\"flow\":\""+flows[id].name+"\",\"initial_cwnd_bytes\":"+to_string(artifact_cc_window(id))+",\"logical_mtu_bytes\":"+to_string(WIRE)+",\"ai_coefficient\":1,\"ce_decrease_divisor\":4,\"max_window_bytes\":"+to_string(pretrim::NETWORK_BDP_BYTES*3/2)+",\"accounting\":\"wire\",\"fast_recovery\":false");
+ LIGHT_TRACE("artifact_qp_initial_config","\"flow\":\""+flows[id].name+"\",\"cc\":\""+artifact_cc_name+"\",\"base_rtt_ps\":"+to_string(artifact_base_rtt[id])+",\"reps_bdp_packets\":"+to_string(artifact_reps[id]->bdp_packets())+",\"initial_cwnd_bytes\":"+to_string(artifact_cc_window(id))+",\"bdp_bytes\":"+to_string(artifact_cc_name=="nscc"?artifact_nscc[id]->bdp_bytes():0)+",\"maxwnd_bytes\":"+to_string(artifact_cc_name=="nscc"?artifact_nscc[id]->max_window_bytes():0));
 }
 uint32_t artifact_random_entropy(int id){
  auto&state=artifact_random_state[id];state+=0x9e3779b97f4a7c15ULL;
@@ -42,19 +46,19 @@ int artifact_select(FlowState*f,uint64_t seq,bool retransmission,string&source){
  return route_usable(path);
 }
 void artifact_ack_feedback(shared_ptr<SimPacket>p,const vector<shared_ptr<SimPacket>>&confirmed){
- int id=p->flow;auto&f=flows[id];uint64_t old=artifact_cc_window(id),bytes=confirmed.size()*PAYLOAD;
+ int id=p->flow;auto&f=flows[id];uint64_t old=artifact_cc_window(id),bytes=0;for(const auto&packet:confirmed)bytes+=packet->payload;
  uint64_t flight=f.outstanding_bytes>=bytes?f.outstanding_bytes-bytes:0;
- bool echo=artifact_echoes.first_payload_echo(p->psn,true);
+ bool echo=(independent_window_cc?window_cc_echoes:artifact_echoes).first_payload_echo(p->psn,true);
  uint64_t raw=ev.now()-p->tx_time_ps;
  if(raw&&raw<artifact_base_rtt[id]){
   artifact_base_rtt[id]=raw;
-  artifact_reps[id]->set_bdp_packets(uint64_t(double(raw)*400/8000.)/PAYLOAD);
+  artifact_reps[id]->set_bdp_packets(pretrim::network_bdp_packets(WIRE,raw));
  }
  // One received ACK updates CC once with all newly confirmed bytes and its CE.
  // Supplementary SACK bits do not fabricate independent path echoes.
  if(bytes||echo){
   if(artifact_cc_name=="nscc")artifact_nscc[id]->ack(bytes,p->ecn,raw,ev.now(),flight);
-  else artifact_dctcp[id]->ack(bytes,p->ecn);
+  else artifact_dctcp[id]->ack(artifact_dctcp[id]->accounted_bytes(bytes,confirmed.size()),p->ecn);
  }
  for(auto&a:confirmed){if(artifact_cc_name=="nscc")artifact_nscc[id]->acked(a->psn);else artifact_dctcp[id]->acked(a->psn);}
  if(echo){
@@ -66,10 +70,10 @@ void artifact_ack_feedback(shared_ptr<SimPacket>p,const vector<shared_ptr<SimPac
 void artifact_nack_feedback(shared_ptr<SimPacket>p){
  int id=p->flow;auto&f=flows[id];uint64_t old=artifact_cc_window(id);
  bool current=pretrim::nack_can_retire_attempt(f.outstanding_psns.count(p->psn),p->attempt,latest_retrans_attempt[p->psn]);
- bool accepted=artifact_cc_name=="nscc"?artifact_nscc[id]->nack(p->psn,p->attempt,PAYLOAD,p->pretrim_origin,current,ev.now(),f.outstanding_bytes):artifact_dctcp[id]->nack(p->psn,p->attempt,PAYLOAD,p->pretrim_origin,current);
+ bool accepted=artifact_cc_name=="nscc"?artifact_nscc[id]->nack(p->psn,p->attempt,p->payload,p->pretrim_origin,current,ev.now(),f.outstanding_bytes):artifact_dctcp[id]->nack(p->psn,p->attempt,artifact_dctcp[id]->accounted_bytes(p->payload,1),p->pretrim_origin,current);
  if(accepted&&qp_protocol(id)=="mprdma")artifact_mp[id].nack(p->entropy);
  // processNack dispatches PATH_NACK too: it can exit an expired freeze,
- // but cannot insert a good entropy or enter freezing. PRETRIM is not loss CC.
+ // but cannot insert a good entropy or enter freezing.
  if(accepted&&qp_protocol(id)=="reps")artifact_reps[id]->feedback(p->entropy,true,ev.now());
  // Official freezing is entered by RTO, not by a trim/missing NACK.
  LIGHT_TRACE("artifact_nack_feedback","\"flow\":\""+f.name+"\",\"psn\":"+to_string(p->psn)+",\"attempt\":"+to_string(p->attempt)+",\"pretrim\":"+(p->pretrim_origin?"true":"false")+",\"accepted\":"+(accepted?"true":"false")+",\"old_cwnd_bytes\":"+to_string(old)+",\"new_cwnd_bytes\":"+to_string(artifact_cc_window(id)));
@@ -82,7 +86,7 @@ void artifact_timeout(int id){
  }
 }
 void artifact_emit_summary(){
- if(!artifact_lb_enabled)return;
+ if(!artifact_lb_enabled&&!independent_window_cc)return;
  for(size_t id=0;id<flows.size();++id)if(artifact_qp(id)){
   LIGHT_TRACE("artifact_qp_summary","\"flow\":\""+flows[id].name+"\",\"cc\":\""+artifact_cc_name+"\",\"cwnd_final_bytes\":"+to_string(artifact_cc_window(id))+",\"reps_cache_reuse\":"+to_string(artifact_reps[id]->reuse)+",\"reps_exploration\":"+to_string(artifact_reps[id]->random)+",\"reps_freeze_entries\":"+to_string(artifact_reps[id]->freeze_entries)+",\"reps_freeze_exits\":"+to_string(artifact_reps[id]->freeze_exits)+",\"mp_echo_accepted\":"+to_string(artifact_mp[id].accepted)+",\"mp_echo_pruned\":"+to_string(artifact_mp[id].pruned));
  }

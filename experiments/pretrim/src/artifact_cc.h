@@ -6,7 +6,8 @@
 #include <cmath>
 namespace pretrim {
 // Same byte/integer update as upstream DCTCP; ACK batching is at the caller.
-// PRETRIM exemption and attempt deduplication are local transport extensions.
+// Attempt deduplication is a local transport extension. DCTCP NACK origin
+// does not alter the native nacked-byte window decrease.
 using ArtifactDctcp=CommonNackCc;
 class ArtifactNscc {
  using Bytes=int64_t;using Time=uint64_t;
@@ -41,6 +42,8 @@ public:
  uint64_t window_bytes()const{return cwnd_;}
  double cwnd()const{return double(cwnd_)/mtu_;}
  Time base_rtt_ps()const{return base_;}
+ uint64_t bdp_bytes()const{return bdp_;}
+ uint64_t max_window_bytes()const{return maxwnd_;}
  Time average_delay_ps()const{return avg_;}
  void ack(uint64_t bytes,bool ce,Time raw_rtt,Time now,Bytes flight){
   // processAck: update counters and RTT/base RTT before updateCwndOnAck_NSCC.

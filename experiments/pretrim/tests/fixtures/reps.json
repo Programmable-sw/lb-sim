@@ -74,12 +74,18 @@
     "common-reps-trim",
     "--omit-mmu-samples",
     "--study-end-us",
-    "20000"
+    "20000",
+    "--rx-metadata-scope",
+    "global",
+    "--dcqcn-model",
+    "legacy",
+    "--ecn-scope",
+    "legacy-downstream"
   ],
   "expected": {
     "summary": [
       {
-        "time_us": 2176.509254,
+        "time_us": 1801.0104,
         "event": "summary",
         "group": "common-reps-trim",
         "protocol": "reps",
@@ -97,67 +103,67 @@
         "outstanding_psns_final": 0,
         "pending_retransmissions_final": 0,
         "inflight_retransmissions_final": 0,
-        "trimmed_packets": 1057,
-        "unique_trimmed_psns": 364,
-        "duplicate_trims": 693,
-        "retransmit_bytes": 4329472,
-        "retransmit_requests": 1959,
-        "retransmit_requests_coalesced": 902,
+        "trimmed_packets": 1083,
+        "unique_trimmed_psns": 377,
+        "duplicate_trims": 706,
+        "retransmit_bytes": 4425138,
+        "retransmit_requests": 2020,
+        "retransmit_requests_coalesced": 937,
         "retransmit_cancelled": 0,
         "duplicate_full_arrivals": 0,
-        "nack_events": 1959,
+        "nack_events": 2020,
         "rto_events": 0,
-        "ecn_marks": 66,
-        "cnp_events": 4,
-        "rate_changes": 40,
-        "low_rate_total_us": 292.196436,
-        "window_block_total_us": 0,
+        "ecn_marks": 2,
+        "cnp_events": 1,
+        "rate_changes": 29,
+        "low_rate_total_us": 117.200765,
+        "window_block_total_us": 0.0,
         "window_block_events": 0,
         "fabric_pfc_events": 0,
         "fabric_pfc_refresh_frames": 0,
         "fabric_pfc_affected_ports": 0,
-        "fabric_first_xoff_us": -1,
-        "fabric_pause_total_us": 187.51652,
-        "leaf_mmu_peak_bytes": 205408,
-        "spine_mmu_peak_bytes": 4192,
+        "fabric_first_xoff_us": -1.0,
+        "fabric_pause_total_us": 187.895,
+        "leaf_mmu_peak_bytes": 207500,
+        "spine_mmu_peak_bytes": 4150,
         "mmu_budget_violations": 0,
         "control_pool_capacity_bytes": 262144,
         "control_reserved_bytes_per_switch": 262144,
-        "max_switch_queue_bytes": 201216,
-        "competition_cct_us": 0,
-        "control_queue_peak_bytes": 358,
+        "max_switch_queue_bytes": 203350,
+        "competition_cct_us": 0.0,
+        "control_queue_peak_bytes": 64,
         "control_drops": 0,
         "rx_capacity_rejections": 0,
-        "control_process_enqueued": 7335,
-        "control_process_completed": 7335,
+        "control_process_enqueued": 7489,
+        "control_process_completed": 7489,
         "control_process_dropped": 0,
-        "control_process_peak": 4,
-        "control_wait_ns_total": 2439,
-        "reorder_peak_entries": 332,
+        "control_process_peak": 3,
+        "control_wait_ns_total": 10445.0,
+        "reorder_peak_entries": 338,
         "reorder_entries_final": 0,
         "reorder_overflows": 0,
         "incomplete_flows": 0,
-        "max_outstanding_bytes": 1564672,
-        "background_fct_us": 359.020436,
-        "victim_fct_us": 0,
-        "reference_fct_us": 0,
-        "healthy_cct_us": 277.23392,
+        "max_outstanding_bytes": 1557800,
+        "background_fct_us": 358.211165,
+        "victim_fct_us": 0.0,
+        "reference_fct_us": 0.0,
+        "healthy_cct_us": 329.609605,
         "paused_gate_q0_bytes": 0,
         "paused_gate_bound_base_bytes": 0,
         "paused_gate_overshoot_bytes": 0,
         "paused_gate_header_peak_bytes": 0,
         "paused_gate_other_bytes": 0,
         "paused_gate_dynamic_xoff_bytes": 0,
-        "reps_cache_reuse_selections": 470,
-        "reps_random_exploration_selections": 636,
+        "reps_cache_reuse_selections": 465,
+        "reps_random_exploration_selections": 656,
         "reps_timeout_freeze_entries": 0,
         "reps_trim_freeze_entries": 0,
-        "min_xoff_margin_bytes": 2141516
+        "min_xoff_margin_bytes": 2035816
       }
     ],
     "budget_status": [
       {
-        "time_us": 2176.509254,
+        "time_us": 1801.0104,
         "event": "budget_status",
         "mmu_budget_violations": 0,
         "admission_drops": 0,
@@ -178,9 +184,9 @@
     ],
     "receiver_audit_summary": [
       {
-        "time_us": 2176.509254,
+        "time_us": 1801.0104,
         "event": "receiver_audit_summary",
-        "rx_accounting_checks": 2308,
+        "rx_accounting_checks": 2320,
         "rx_accounting_violations": 0,
         "metadata_scope": "experiment_global",
         "metadata_capacity": 4096,
@@ -189,29 +195,41 @@
     ],
     "flow_complete": [
       {
-        "time_us": 126.27872,
+        "time_us": 129.32544,
         "event": "flow_complete",
         "flow": "native-to-H",
-        "fct_us": 26.27872
+        "fct_us": 29.32544
       },
       {
-        "time_us": 126.27872,
+        "time_us": 129.32544,
         "event": "flow_complete",
         "flow": "bg-to-H",
-        "fct_us": 26.27872
+        "fct_us": 29.32544
       },
       {
-        "time_us": 377.23392,
-        "event": "flow_complete",
-        "flow": "native-to-R",
-        "fct_us": 357.23392
-      },
-      {
-        "time_us": 379.020436,
+        "time_us": 378.211165,
         "event": "flow_complete",
         "flow": "bg-to-R",
-        "fct_us": 359.020436
+        "fct_us": 358.211165
+      },
+      {
+        "time_us": 429.609605,
+        "event": "flow_complete",
+        "flow": "native-to-R",
+        "fct_us": 409.609605
       }
     ]
-  }
+  },
+  "timing_profile": {
+    "propagation_ns": 1000,
+    "pipeline_ns": 0,
+    "network_rtt_ps": 8337120,
+    "network_bdp_bytes": 416856,
+    "binary_sha256": "59425057eaf5e1d7f5c9ef25e635fced34da548bf122c271f825902c1ef98992",
+    "data_mtu_bytes": 4150,
+    "max_payload_bytes": 4086,
+    "packet_header_bytes": 64
+  },
+  "ecn_semantics": "post_dequeue_data_memory_bytes; fresh seeded per-port samples",
+  "binary_sha256": "ceab92bc4b9652a08633ff1d8696e56d9968aac120ec11ca47da4566461ad3fb"
 }

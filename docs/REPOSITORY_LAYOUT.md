@@ -1,35 +1,30 @@
-# 仓库文件管理
+# 仓库布局与提交范围
 
-唯一主实验入口为 `experiments/pretrim/`，GitHub 使用根目录 README。
+当前主入口为 `experiments/pretrim/`，研究范围和运行示例见根目录 [README](../README.md)。
 
-| 类别 | 处理方式 |
+| 路径 | 内容与提交策略 |
 |---|---|
-| htsim 核心、交换机/NIC/LB/CC 源码、Makefile、测试 | 纳入 Git |
-| pretrim 源码、常规 Victim/Hybrid 负载、runner、微型测试输入 | 纳入 Git |
-| 旧阶段源码、脚本、报告及特殊实验 | 从主目录和提交范围移出，本地 `.local-archive/legacy-pretrim/` 可恢复归档 |
-| 实验 results、references、baselines | 原地保留，本地忽略；已有跟踪文件不自动移除 |
-| 导出包 V7_READBACK、output_metrics、构建产物、缓存 | 本地忽略 |
-| 无法确认用途的临时文件 | 保留待检查，不自动删除 |
+| `sim/` | htsim 内核与原有示例，保留现有跟踪文件 |
+| `experiments/pretrim/src/`、`tests/` | 当前模型与完整回归测试，提交 |
+| `experiments/pretrim/*.py` | 当前实验入口、分析及必要共享依赖，提交 |
+| `experiments/pretrim/studies/` | 最近 DCQCN 专题调优脚本，提交 |
+| `experiments/pretrim/cdfs/`、参数 JSON、观测 `.inc` | 输入与源码，提交 |
+| `docs/` | 当前说明与历史报告，提交 |
+| `experiments/pretrim/results/`、`runs/` | 本机实验结果与冻结输入，忽略 |
+| `.build/`、缓存、`.local-archive/` | 构建产物与本地归档，忽略 |
 
-`.gitignore` 仅控制未跟踪文件，不会取消已有跟踪，也不会清除 Git 历史中的大对象。
-忽略不表示数据无用。按用户要求清理退役模式时，删除范围和保留结果记录于
-[本地清理记录](LOCAL_CLEANUP.md)。不重写 Git 历史，不自动提交或推送。
+旧脚本和数据的归档位置及恢复方法见 [清理记录](LOCAL_CLEANUP.md)。
+[实验目录清单](EXPERIMENT_INVENTORY.csv)只索引当前本机保留的结果，
+不代表结果已上传；`results/` 内的报告和 CSV 也不会随 Git 提交。
+最近 DCQCN 的 `studies/` 脚本仍需本机冻结输入，具体限制见 README。
 
-整理时将根目录误保存的终端输出 `tore --staged .` 移至
-`.local-archive/terminal-captures/accidental-git-diff.txt`，可随时移回，未删除文件。
-旧 `sim/datacenter` 的 pretrim 版本入口已归档，Makefile 的 `htsim_pfc_pretrim`
-统一调用主入口构建脚本，不再编译旧版本。历史结果未删除，Git 提交历史未重写。
-主程序为 `experiments/pretrim/src/main.cpp`，构建产物为
-`experiments/pretrim/.build/htsim_pretrim`。旧版本标识仅在历史 provenance/事件身份中
-保留，不作为构建入口；没有改动事件字段，方便与原有回归 fixture 比较。
-迁移后编译成功、14 项测试通过，14 个共享内核文件经过重命名归一化后与原源码一致。
-`.git` 当时约 53 GiB；该空间属于 Git 对象与历史，不能通过忽略规则回收。
-
-后续提交前可执行：
+提交前检查：
 
 ```bash
+git status --short
+git diff --check
 git add --dry-run .
-git diff --cached --stat
 ```
 
-注意：`git add --dry-run` 只预览，不暂存；新目录里的未来文件仍需遵循此分类。
+确认后暂存，检查 staged 差异再提交；当前工作区包含清理前已有的源码改动。
+`.gitignore` 不会取消已跟踪文件或清除 Git 历史。

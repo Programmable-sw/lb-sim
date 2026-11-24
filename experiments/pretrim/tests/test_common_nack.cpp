@@ -24,13 +24,13 @@ int main() {
   assert(!cc.nack(1,0,4096,false,true));
   assert(cc.cwnd()==49);
   assert(cc.nack(1,1,4096,true,true));
-  assert(cc.cwnd()==49);
+  assert(cc.cwnd()==48);
   assert(cc.nack(1,2,4096,true,true));
-  assert(cc.cwnd()==49);
+  assert(cc.cwnd()==47);
   assert(!cc.nack(2,0,4096,false,false));
-  assert(cc.cwnd()==49);
-  cc.ack(4096,true);assert(cc.window_bytes()==49*4096-4096/3);
-  assert(cc.pretrim_decreases()==0);
+  assert(cc.cwnd()==47);
+  cc.ack(4096,true);assert(cc.window_bytes()==47*4096-4096/3);
+  assert(cc.pretrim_decreases()==2);
   cc.acked(1);
   assert(!cc.nack(1,3,4096,false,false));
   assert(cc.ordinary_decreases()==1);

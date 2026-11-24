@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from build import BASE,BIN,ROOT
 class NetworkTests(unittest.TestCase):
- def test_three_protocols_unchanged(self):
+ def test_three_protocols_frozen_timing(self):
   self.assertTrue(BIN.exists(),'Build with experiments/pretrim/build.py first')
   for proto in('ops','mprdma','reps'):
    with self.subTest(protocol=proto):

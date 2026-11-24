@@ -31,10 +31,10 @@
  void unordered_consume(shared_ptr<SimPacket>p){
   if(!unordered_enabled)return;
   auto&done=unordered_consumed[p->flow];done.insert(p->seq);
-  auto&next=unordered_app_next[p->flow];uint64_t n=0;
-  while(done.erase(next)){++next;++n;}
-  application_available+=n*PAYLOAD;
-  if(n)LIGHT_TRACE("application_available","\"flow\":\""+flows[p->flow].name+"\",\"through_seq\":"+to_string(next-1)+",\"new_bytes\":"+to_string(n*PAYLOAD)+",\"requires_host_consumed\":true");
+  auto&next=unordered_app_next[p->flow];uint64_t n=0,bytes=0;
+  while(done.erase(next)){bytes+=pretrim::packet_payload(flows[p->flow].total_payload_bytes,next);++next;++n;}
+  application_available+=bytes;
+  if(n)LIGHT_TRACE("application_available","\"flow\":\""+flows[p->flow].name+"\",\"through_seq\":"+to_string(next-1)+",\"new_bytes\":"+to_string(bytes)+",\"requires_host_consumed\":true");
  }
  void unordered_schedule_timer(int id){
   auto&t=unordered_timers[id];uint64_t at=t.deadline();
@@ -50,6 +50,7 @@
     auto it=unordered_last_tx.find(d.psn);if(it==unordered_last_tx.end())continue;
     rto_events++;role_rto[flow_role_name(f.role)]++;retrans_inflight.erase(d.psn);
     LIGHT_TRACE("rto","\"psn\":"+to_string(d.psn)+",\"attempt\":"+to_string(d.attempt)+",\"generation\":"+to_string(gen)+",\"flow_role\":\""+flow_role_name(f.role)+"\",\"timer_scope\":\"qp\"");
+    if(dcqcn_reps(id))artifact_reps[id]->timeout(ev.now());
     if(artifact_qp(id))artifact_timeout(id);else if(qp_protocol(id)=="reps"){if(common_cc(id))common_cc_states[id]->loss_timeout();else unordered_reps_cc[id]->loss();reps_states[id]->note_failure_detection((uint64_t)timeAsUs(ev.now()));}
     request_retransmit(it->second,"rto");
    }
@@ -92,14 +93,17 @@
   if(p->psn)return true;
   auto it=original_packets.find(make_pair(p->flow,p->missing_seq));
   if(it==original_packets.end())return false;
-  p->psn=it->second->psn;p->seq=p->missing_seq;
+  p->psn=it->second->psn;p->seq=p->missing_seq;p->payload=it->second->payload;
   // A gap report does not claim rejection of the missing packet's newer attempt.
   p->attempt=0;return true;
  }
  void unordered_ack_arrive(shared_ptr<SimPacket>p){
   if(p->header){LIGHT_TRACE("unordered_invalid_header_ack","\"psn\":"+to_string(p->psn));return;}
   FlowState&f=flows[p->flow];vector<shared_ptr<SimPacket>> confirmed;
-  for(auto psn:f.outstanding_psns){
+  auto candidates=pretrim::unordered_ack_candidates(f.outstanding_psns,original_packets,
+   p->flow,p->cumulative_ack,p->psn,p->seq,p->sack_base,p->sack_mask);
+  for(auto psn:candidates){
+   if(!f.outstanding_psns.count(psn))continue;
    auto tx=unordered_last_tx.find(psn);
    // Confirmation can only refer to physically transmitted PSNs, not queued WQEs.
    if(tx==unordered_last_tx.end())continue;
@@ -113,9 +117,10 @@
    confirmed.push_back(a);
   }
   LIGHT_TRACE("unordered_sack_arrive","\"flow\":\""+f.name+"\",\"cumulative_ack\":"+to_string(p->cumulative_ack)+",\"sack_base\":"+to_string(p->sack_base)+",\"sack_mask\":"+to_string(p->sack_mask)+",\"new_confirmations\":"+to_string(confirmed.size()));
+  if(dcqcn_reps(p->flow))dcqcn_reps_feedback(p);
   if(artifact_qp(p->flow))artifact_ack_feedback(p,confirmed);
   for(auto&a:confirmed){if(common_cc(p->flow)){
- auto&cc=*common_cc_states[p->flow];uint64_t before=cc.window_bytes();cc.ack(PAYLOAD,a->ecn);cc.acked(a->psn);
+ auto&cc=*common_cc_states[p->flow];uint64_t before=cc.window_bytes();cc.ack(a->payload,a->ecn);cc.acked(a->psn);
  LIGHT_TRACE("common_ack_cc","\"flow\":\""+f.name+"\",\"psn\":"+to_string(a->psn)+",\"ce\":"+(a->ecn?"true":"false")+",\"old_cwnd_bytes\":"+to_string(before)+",\"new_cwnd_bytes\":"+to_string(cc.window_bytes()));
  if(qp_protocol(p->flow)=="mprdma")mprdma_states[p->flow]->use_external_cwnd(cc.cwnd());
  }unordered_timers[p->flow].ack(a->psn);ack_arrive_one(a);unordered_last_tx.erase(a->psn);}

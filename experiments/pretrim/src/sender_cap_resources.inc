@@ -12,9 +12,9 @@ void observe_sender_cap_resources(simtime_picosec at, const string& event) {
  for (const auto& f : flows) {
   current["qp_max_outstanding_packets"] = max<uint64_t>(current["qp_max_outstanding_packets"], f.outstanding_psns.size());
   current["total_outstanding_packets"] += f.outstanding_psns.size();
+  current["qp_max_outstanding_payload_bytes"] = max(current["qp_max_outstanding_payload_bytes"], f.outstanding_bytes);
+  current["total_outstanding_payload_bytes"] += f.outstanding_bytes;
  }
- current["qp_max_outstanding_payload_bytes"] = current["qp_max_outstanding_packets"] * PAYLOAD;
- current["total_outstanding_payload_bytes"] = current["total_outstanding_packets"] * PAYLOAD;
  current["original_packet_records"] = original_packets.size();
  current["pending_retransmission_records"] = retrans_pending.size();
  current["inflight_retransmission_records"] = retrans_inflight.size();

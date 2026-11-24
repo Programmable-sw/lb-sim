@@ -2,6 +2,8 @@
 #define V7G_UNORDERED_TRANSPORT_H
 #include "protocols.h"
 #include <bitset>
+#include <set>
+#include <utility>
 
 namespace pretrim {
 inline bool unordered_retransmission_needed(bool retransmission,bool outstanding,
@@ -69,6 +71,28 @@ private:
 };
 inline bool sack_confirms(uint64_t seq,uint64_t cumulative,uint64_t base,uint64_t mask) {
     return seq<cumulative||(seq>=base&&seq-base<64&&((mask>>(seq-base))&1));
+}
+
+// PSNs are allocated monotonically within each QP; original packet records
+// remain indexed by (QP, sequence). Return a superset of physically confirmable
+// PSNs in the same order as the former full outstanding-flight scan.
+template<class PacketMap>
+std::set<uint64_t> unordered_ack_candidates(const std::set<uint64_t>& outstanding,
+ const PacketMap& originals,int flow,uint64_t cumulative,uint64_t echo_psn,
+ uint64_t echo_seq,uint64_t base,uint64_t mask) {
+ std::set<uint64_t> candidates;
+ auto boundary=originals.find(std::make_pair(flow,cumulative));
+ uint64_t stop=boundary==originals.end()?UINT64_MAX:boundary->second->psn;
+ for(auto psn:outstanding){if(psn>=stop)break;candidates.insert(psn);}
+ candidates.insert(echo_psn);
+ for(unsigned bit=0;bit<64;++bit)if((mask>>bit)&1){
+  if(base>UINT64_MAX-bit)continue;
+  uint64_t seq=base+bit;
+  if(seq<cumulative||seq==echo_seq)continue;
+  auto original=originals.find(std::make_pair(flow,seq));
+  if(original!=originals.end())candidates.insert(original->second->psn);
+ }
+ return candidates;
 }
 
 class NativeAckEchoLedger {

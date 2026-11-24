@@ -23,7 +23,7 @@ int main(){
  ArtifactDctcp d(50,4096);uint64_t w=d.window_bytes();
  d.ack(8192,false);assert(d.window_bytes()==w+8192*4096/w);
  w=d.window_bytes();d.ack(12288,true);assert(d.window_bytes()==w-4096);
- assert(d.nack(7,0,4096,true,true));assert(d.pretrim_decreases()==0);
+ assert(d.nack(7,0,4096,true,true));assert(d.pretrim_decreases()==1);
  assert(!d.nack(7,0,4096,true,true));
  assert(d.nack(7,1,4096,false,true));assert(d.ordinary_decreases()==1);
  ArtifactNscc n(4096,12000000,400,50);

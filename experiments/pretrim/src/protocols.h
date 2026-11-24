@@ -44,18 +44,23 @@ private:
 
 class SharedRxBudget {
 public:
-    explicit SharedRxBudget(uint32_t entries) : capacity_(entries), used_(0) {}
+    explicit SharedRxBudget(uint32_t entries, uint64_t* aggregate=0)
+        : capacity_(entries), used_(0), aggregate_(aggregate) {}
     bool acquire() {
         if (used_ == capacity_) return false;
         ++used_;
+        if (aggregate_) ++*aggregate_;
         return true;
     }
-    void release() { if (used_) --used_; }
+    void release() {
+        if (used_) { --used_; if (aggregate_) --*aggregate_; }
+    }
     uint32_t used() const { return used_; }
     uint32_t capacity() const { return capacity_; }
 private:
     uint32_t capacity_;
     uint32_t used_;
+    uint64_t* aggregate_;
 };
 
 class RxPayloadCapacity {
@@ -503,18 +508,27 @@ enum class DcqcnRecovery { FAST, ACTIVE, HYPER };
 class DcqcnState {
 public:
     DcqcnState(double line_rate, double g, double rai, double rhai,
-               uint32_t fast_cycles, uint64_t byte_threshold)
+               uint32_t fast_cycles, uint64_t byte_threshold, bool paper_decrease = true)
         : line_rate_(line_rate), g_(g), rai_(rai), rhai_(rhai),
           fast_cycles_(fast_cycles), byte_threshold_(byte_threshold),
-          current_(line_rate), target_(line_rate), alpha_(0.0),
-          recovery_stage_(0), acked_bytes_(0) {}
+          current_(line_rate), target_(line_rate), alpha_(paper_decrease ? 1.0 : 0.0),
+          recovery_stage_(0), acked_bytes_(0), paper_decrease_(paper_decrease) {}
 
     void on_cnp() {
-        alpha_ = (1.0 - g_) * alpha_ + g_;
-        target_ = current_;
-        current_ = std::max(1.0, current_ * (1.0 - alpha_ / 2.0));
-        recovery_stage_ = 0;
-        acked_bytes_ = 0;
+        if (!paper_decrease_) alpha_ = (1.0 - g_) * alpha_ + g_;
+        decrease_only();
+        if (paper_decrease_) alpha_ = (1.0 - g_) * alpha_ + g_;
+    }
+    // Timer-aligned variant retains immediate first halving and explicit CNP.
+    bool on_timer_cnp() {
+        if (!timer_started_) { timer_started_=true; decrease_only(); return true; }
+        alpha_pending_=decrease_pending_=true;
+        return false;
+    }
+    void independent_alpha_tick() { alpha_timer(alpha_pending_); alpha_pending_=false; }
+    bool independent_decrease_tick() {
+        if (!decrease_pending_) return false;
+        decrease_pending_=false; decrease_only(); return true;
     }
 
     void alpha_timer(bool saw_cnp) {
@@ -549,12 +563,19 @@ public:
     uint32_t recovery_stage() const { return recovery_stage_; }
 
 private:
+    bool timer_started_=false, alpha_pending_=false, decrease_pending_=false;
+    void decrease_only() {
+        target_=current_;
+        current_=std::max(1.0,current_*(1.0-alpha_/2.0));
+        recovery_stage_=0; acked_bytes_=0;
+    }
     double line_rate_, g_, rai_, rhai_;
     uint32_t fast_cycles_;
     uint64_t byte_threshold_;
     double current_, target_, alpha_;
     uint32_t recovery_stage_;
     uint64_t acked_bytes_;
+    bool paper_decrease_;
 };
 
 } // namespace pretrim

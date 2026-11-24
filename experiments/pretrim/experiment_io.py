@@ -42,6 +42,7 @@ def run(t):
  for name,prefix in [('healthy_a2a','A2A-B-'),('victim','H-')]:
   result[name+'_packet_pause_wait_sum_us']=sum(e['packet_pause_wait_sum_us'] for e in links if e['flow'].startswith(prefix))
  save(d/'PILOT_RESULT.json',result)
- assert r['status']=='complete_valid' and result['unique_delivery'] and s['delivered_unique_bytes']==s['offered_bytes'] and not a['pretrim_direct_decreases'],result
+ assert r['status']=='complete_valid' and result['unique_delivery'] and s['delivered_unique_bytes']==s['offered_bytes'],result
+ if t.get('nack_semantics')!='ordinary':assert not a['pretrim_direct_decreases'],result
  return result
 

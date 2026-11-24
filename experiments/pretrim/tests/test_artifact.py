@@ -18,7 +18,7 @@ class ArtifactTests(unittest.TestCase):
 using namespace std;
 #define LIGHT_TRACE(...) do {} while(0)
 const unsigned PAYLOAD=4096;
-struct SimPacket{int flow=0,entropy=123;uint64_t psn=7,attempt=0;bool pretrim_origin=false;};
+struct SimPacket{int flow=0,entropy=123;uint64_t psn=7,attempt=0,payload=4096;bool pretrim_origin=false;};
 struct Flow{string name="test";uint64_t outstanding_bytes=4096;set<uint64_t>outstanding_psns{7};};
 struct Harness{
  vector<Flow>flows{Flow()};map<uint64_t,uint64_t>latest_retrans_attempt{{7,0}};
@@ -34,10 +34,10 @@ struct Harness{
  artifact_reps[0]->feedback(123,false,0);artifact_reps[0]->timeout(10);}
 ''' + method + r'''
 };
-int main(){for(bool pretrim:{false,true}){Harness h;auto p=make_shared<SimPacket>();
-p->pretrim_origin=pretrim;auto before=h.artifact_cc_window(0);h.artifact_nack_feedback(p);
+int main(){for(unsigned payload:{17u,4096u})for(bool pretrim:{false,true}){Harness h;auto p=make_shared<SimPacket>();
+p->pretrim_origin=pretrim;p->payload=payload;auto before=h.artifact_cc_window(0);h.artifact_nack_feedback(p);
 assert(!h.artifact_reps[0]->frozen());assert(h.artifact_reps[0]->explore_left()==4);
-if(pretrim)assert(h.artifact_cc_window(0)==before);
+assert(h.artifact_cc_window(0)==before-payload);
 }}
 '''
   with tempfile.TemporaryDirectory(prefix='artifact-nack-')as d:

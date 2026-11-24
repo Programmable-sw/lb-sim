@@ -44,6 +44,7 @@ public:
  size_t fresh()const{return fresh_;}
  size_t retained()const{return count_;}
  uint64_t explore_left()const{return explore_;}
+ uint64_t bdp_packets()const{return bdp_packets_;}
  void set_bdp_packets(uint64_t packets){bdp_packets_=packets;}
 };
 // Author artifact MP-RDMA LB: cwnd-qualified ACK echo, no extra FIFO credit.

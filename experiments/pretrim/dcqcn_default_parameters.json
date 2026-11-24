@@ -1,0 +1,29 @@
+{
+  "cli": {
+    "--dcqcn-model": "dcqcn",
+    "--ecn-scope": "all",
+    "--dcqcn-pacing": "qp",
+    "--dcqcn-feedback": "cnp",
+    "--dcqcn-g": "0.00390625",
+    "--dcqcn-alpha-initial": "1",
+    "--dcqcn-alpha-us": "1",
+    "--dcqcn-cnp-us": "1",
+    "--dcqcn-decrease-us": "4",
+    "--dcqcn-recovery-us": "30",
+    "--dcqcn-ai-gbps": "0.02",
+    "--dcqcn-hai-gbps": "0.05",
+    "--dcqcn-fast-cycles": "1",
+    "--dcqcn-min-dec-percent": "90",
+    "--dcqcn-first-cnp-initialize": "off",
+    "--dcqcn-clamp-target": "off",
+    "--dcqcn-initial-rate-gbps": "20",
+    "--leaf-ecn-kmin-kib": "250",
+    "--leaf-ecn-kmax-kib": "1500",
+    "--spine-ecn-kmin-kib": "250",
+    "--spine-ecn-kmax-kib": "1500",
+    "--ecn-pmax": "1"
+  },
+  "byte_threshold_bytes": 2097088,
+  "underlying_model": "nvidia-barre",
+  "selected_date": "2026-11-10"
+}
