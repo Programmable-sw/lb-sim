@@ -55,7 +55,7 @@ def main():
                 directory = args.out / 'runs' / w / f'seed{seed}_{policy}_{k}'
                 output = directory / 'logout.dat'
                 cmd = list(base.build_command(sim, traffic, output, connections, seed, w, k))
-                cmd += ['-sglb_topk', str(k)] if policy == 'score_topk' else ['-sglb_candidate_policy', policy]
+                cmd += ['-glb_topk', str(k)] if policy == 'score_topk' else ['-glb_candidate_policy', policy]
                 spec = base.CellSpec(w, seed, k, traffic, digest, connections, flows,
                                      directory, output, tuple(cmd))
                 specs.append((policy, spec))

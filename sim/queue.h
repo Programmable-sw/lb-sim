@@ -65,6 +65,17 @@ class BaseQueue  : public EventSource, public PacketSink, public Drawable {
     virtual uint16_t average_utilization();
     uint16_t peek_average_utilization();
     uint64_t bytes_sent_count() const { return _bytes_sent; }
+    // Optional observation only; GLB is the sole subscriber. Null by default.
+    typedef void (*ActivityObserver)(void*, BaseQueue&, const Packet&, simtime_picosec);
+    void set_activity_observer(ActivityObserver observer, void* context) {
+        _activity_observer = observer;
+        _activity_context = context;
+    }
+    void notify_activity(const Packet& packet, simtime_picosec serviced = 0) {
+        if (_activity_observer)
+            _activity_observer(_activity_context, *this, packet, serviced);
+    }
+    simtime_picosec utilization_window() const { return _window; }
 
     virtual uint64_t quantized_queuesize();
     virtual uint8_t quantized_utilization();
@@ -72,6 +83,8 @@ class BaseQueue  : public EventSource, public PacketSink, public Drawable {
     static simtime_picosec _update_period;
 
 protected:
+    ActivityObserver _activity_observer = NULL;
+    void* _activity_context = NULL;
     // Housekeeping
     PacketSink* _next_sink; // used in generic topology for linkage
     QueueLogger* _logger;

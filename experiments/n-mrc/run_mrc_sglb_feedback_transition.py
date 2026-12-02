@@ -37,7 +37,7 @@ SIZE_COUNTS = {
     30720000: 20,
 }
 SEEDS = (13, 29, 47)
-SCHEMES = ("mrc", "sglb", "rr")
+SCHEMES = ("mrc", "glb", "rr")
 
 _WARMED_SPEC = importlib.util.spec_from_file_location(
     "mrc_sglb_warmed_helper",
@@ -200,9 +200,9 @@ def pair_flows(seed, traffic, completions, mrc_diags):
             "start_us": spec["start_us"],
             "flow_size": spec["flow_size"],
             "mrc_fct_us": fcts["mrc"],
-            "sglb_fct_us": fcts["sglb"],
+            "sglb_fct_us": fcts["glb"],
             "rr_fct_us": fcts["rr"],
-            "mrc_sglb_ratio": fcts["mrc"] / fcts["sglb"],
+            "mrc_sglb_ratio": fcts["mrc"] / fcts["glb"],
             "mrc_rr_ratio": fcts["mrc"] / fcts["rr"],
             "new_data_selections": selections,
             "packets_before_first_update":
@@ -370,16 +370,16 @@ def run_cell(
         required.append("MRC: paths 64")
         if len(parse_mrc_phase_diags(text)) != connections:
             raise ValueError("MRC diagnostic count mismatch")
-    elif scheme == "sglb":
+    elif scheme == "glb":
         required.extend([
-            "SGLB effective config: score mode nmrc_quantized_topk",
+            "GLB effective config: score mode nmrc_quantized_topk",
             "local quality update 1us, GCN update 5us",
         ])
         warmed.parse_sglb_route_diag(text)
     else:
         required.append(
             "RR: stateless_mrc true, physical_path_space 64, "
-            "active_evs 64, ev_path_mapping encoded_identity")
+            "active_evs 64, ev_path_mapping encoded_alias")
     missing = [token for token in required if token not in text]
     if process.returncode or missing or len(completions) != connections:
         raise RuntimeError(
@@ -439,7 +439,7 @@ def plot_results(summary, seed_rows, sglb_routes, out):
         sizes,
         [row["mrc_sglb_ratio_geomean"] for row in summary],
         color="#B6403A", marker="o", linewidth=2.4,
-        label="MRC / warmed SGLB")
+        label="MRC / warmed GLB")
     axes[0].plot(
         sizes,
         [row["mrc_rr_ratio_geomean"] for row in summary],
@@ -479,7 +479,7 @@ def plot_results(summary, seed_rows, sglb_routes, out):
     ) / len(sglb_routes)
     fig.text(
         0.5, 0.014,
-        "SGLB: mean candidates {:.2f}/8, all-zero quality {:.1%}. "
+        "GLB: mean candidates {:.2f}/8, all-zero quality {:.1%}. "
         "Ratio >1 favors the denominator.".format(
             avg_candidates, all_zero),
         ha="center", fontsize=9.3, color="#4A5057")
@@ -559,7 +559,7 @@ def main():
         all_paired.extend(pair_flows(
             seed, traffic, completions, diags))
         route = warmed.parse_sglb_route_diag(
-            results[(seed, "sglb")][0])
+            results[(seed, "glb")][0])
         route["seed"] = seed
         sglb_routes.append(route)
 

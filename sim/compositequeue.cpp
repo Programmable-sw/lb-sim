@@ -1,5 +1,6 @@
 // -*- c-basic-offset: 4; indent-tabs-mode: nil -*-        
 #include "compositequeue.h"
+#include "rng.h"
 #include <math.h>
 #include <iostream>
 #include <sstream>
@@ -70,7 +71,7 @@ bool CompositeQueue::decide_ECN() {
         return true;
     } else if (_queuesize_low > _ecn_minthresh) {
         uint64_t p = (0x7FFFFFFF * (_queuesize_low - _ecn_minthresh))/(_ecn_maxthresh - _ecn_minthresh);
-        if ((uint64_t)random() < p) {
+        if ((uint64_t)wred_random() < p) {
             return true;
         }
     }
@@ -119,6 +120,7 @@ CompositeQueue::completeService(){
 
     pkt->flow().logTraffic(*pkt,*this,TrafficLogger::PKT_DEPART);
     log_packet_send(drainTime(pkt));
+    notify_activity(*pkt, drainTime(pkt));
     pkt->sendOn();
 
     //_virtual_time += drainTime(pkt);
@@ -208,6 +210,7 @@ CompositeQueue::receivePacket(Packet& pkt)
             Packet* pkt_p = &pkt;
             _enqueued_low.push(pkt_p);
             _queuesize_low += pkt.size();
+            notify_activity(pkt);
             if (_logger) _logger->logQueue(*this, QueueLogger::PKT_ENQUEUE, pkt);
             
             if (_serv==QUEUE_INVALID) {
@@ -269,6 +272,7 @@ CompositeQueue::receivePacket(Packet& pkt)
     Packet* pkt_p = &pkt;
     _enqueued_high.push(pkt_p);
     _queuesize_high += pkt.size();
+    notify_activity(pkt);
     if (_logger) _logger->logQueue(*this, QueueLogger::PKT_ENQUEUE, pkt);
     
     //cout << "BH[ " << _enqueued_low.size() << " " << _enqueued_high.size() << " ]" << endl;

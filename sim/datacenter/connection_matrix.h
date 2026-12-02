@@ -23,6 +23,8 @@ struct connection{
     int priority;
     uint32_t rate_mbps;
     bool ecmp_override = false;
+    bool dcqcn_override = false;
+    uint32_t ecmp_entropy = UINT32_MAX; // explicit experiment input, not an egress index
     bool addOnTriggerSignal; // 
 };
 

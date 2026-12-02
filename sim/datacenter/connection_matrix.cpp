@@ -749,6 +749,7 @@ bool ConnectionMatrix::load(istream& file){
             c->priority = 2000000;
             c->rate_mbps = 0;
             c->ecmp_override = false;
+            c->dcqcn_override = false;
             c->start = NO_START;
 
             c->addOnTriggerSignal=false; // 
@@ -801,6 +802,13 @@ bool ConnectionMatrix::load(istream& file){
                 } else if (tokens[i] == "rate_mbps") {
                     i++;
                     c->rate_mbps = stoi(tokens[i]);
+                } else if (tokens[i] == "ecmp_entropy") {
+                    if(++i>=tokens.size()) {cerr<<"missing ecmp_entropy"<<endl;exit(1);}
+                    char* end=NULL;const unsigned long value=strtoul(tokens[i].c_str(),&end,10);
+                    if(tokens[i].empty() || tokens[i][0]=='-' || *end || value>65535) {
+                        cerr<<"ecmp_entropy must be a 16-bit value"<<endl;exit(1);
+                    }
+                    c->ecmp_entropy=value;
                 } else if (tokens[i] == "lb") {
                     i++;
                     if (i >= tokens.size() || tokens[i] != "ecmp") {
@@ -809,6 +817,14 @@ bool ConnectionMatrix::load(istream& file){
                         exit(1);
                     }
                     c->ecmp_override = true;
+                } else if (tokens[i] == "cc") {
+                    i++;
+                    if (i >= tokens.size() || tokens[i] != "dcqcn") {
+                        cerr << "Error: connection cc must be dcqcn at line "
+                             << linecount << endl;
+                        exit(1);
+                    }
+                    c->dcqcn_override = true;
                 } else {
                     cerr << "Error: unknown token: " << tokens[i] << " at line "
                          << linecount << endl;

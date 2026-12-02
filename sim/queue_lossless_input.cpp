@@ -5,6 +5,7 @@
 #include <sstream>
 #include "switch.h"
 #include "shared_buffer.h"
+#include "fabric_audit.h"
 
 uint64_t LosslessInputQueue::_high_threshold = 0;
 uint64_t LosslessInputQueue::_low_threshold = 0;
@@ -12,6 +13,8 @@ uint64_t LosslessInputQueue::_pause_events = 0;
 uint64_t LosslessInputQueue::_resume_events = 0;
 uint64_t LosslessInputQueue::_peak_queue_bytes = 0;
 uint64_t LosslessInputQueue::_minimum_dynamic_threshold = UINT64_MAX;
+uint64_t LosslessInputQueue::_paused_time_ps = 0;
+simtime_picosec LosslessInputQueue::_first_pause_ps = UINT64_MAX;
 bool LosslessInputQueue::_pfc_enabled = true;
 
 LosslessInputQueue::LosslessInputQueue(EventList& eventlist)
@@ -20,7 +23,8 @@ LosslessInputQueue::LosslessInputQueue(EventList& eventlist)
       _dynamic_shared(false)
 {
     for (unsigned i = 0; i < PFC_CLASSES; ++i) {
-        _mmu_paused[i] = _pause_remote[i] = false;
+        _mmu_paused[i] = _pause_remote[i] = _pause_interval_active[i] = false;
+        _pause_started_at[i] = 0;
         _pfc_timers[i] = new PfcStateTimer(eventlist, *this, i);
     }
     assert(_high_threshold>0);
@@ -35,7 +39,8 @@ LosslessInputQueue::LosslessInputQueue(EventList& eventlist,BaseQueue* peer)
       _dynamic_shared(false)
 {
     for (unsigned i = 0; i < PFC_CLASSES; ++i) {
-        _mmu_paused[i] = _pause_remote[i] = false;
+        _mmu_paused[i] = _pause_remote[i] = _pause_interval_active[i] = false;
+        _pause_started_at[i] = 0;
         _pfc_timers[i] = new PfcStateTimer(eventlist, *this, i);
     }
     assert(_high_threshold>0);
@@ -57,7 +62,8 @@ LosslessInputQueue::LosslessInputQueue(EventList& eventlist,BaseQueue* peer, Swi
       _dynamic_shared(dynamic_shared)
 {
     for (unsigned i = 0; i < PFC_CLASSES; ++i) {
-        _mmu_paused[i] = _pause_remote[i] = false;
+        _mmu_paused[i] = _pause_remote[i] = _pause_interval_active[i] = false;
+        _pause_started_at[i] = 0;
         _pfc_timers[i] = new PfcStateTimer(eventlist, *this, i);
     }
     assert(_high_threshold>0);
@@ -80,6 +86,36 @@ LosslessInputQueue::LosslessInputQueue(EventList& eventlist,BaseQueue* peer, Swi
     }
 
     peer->setRemoteEndpoint(this);
+}
+
+LosslessInputQueue::LosslessInputQueue(EventList& eventlist,
+                                       PacketSink* upstream,
+                                       Switch* sw,
+                                       bool dynamic_shared)
+    : Queue(speedFromGbps(1), Packet::data_packet_size() * 2000,
+            eventlist, NULL),
+      VirtualQueue(),
+      _dynamic_shared(dynamic_shared)
+{
+    for (unsigned i = 0; i < PFC_CLASSES; ++i) {
+        _mmu_paused[i] = _pause_remote[i] = _pause_interval_active[i] = false;
+        _pause_started_at[i] = 0;
+        _pfc_timers[i] = new PfcStateTimer(eventlist, *this, i);
+    }
+    assert(_high_threshold > 0);
+    assert(_high_threshold > _low_threshold);
+    assert(upstream);
+    assert(sw);
+
+    _nodename = "SyntheticLosslessIngress";
+    _remoteEndpoint = upstream;
+    _switch = sw;
+    _wire = NULL;
+    if (_dynamic_shared) {
+        SharedBufferSwitch* shared = dynamic_cast<SharedBufferSwitch*>(_switch);
+        assert(shared);
+        shared->shared_register_ingress(this);
+    }
 }
 
 
@@ -129,6 +165,8 @@ uint32_t LosslessInputQueue::priorityGroup(const Packet& pkt) {
 
 void LosslessInputQueue::admissionComplete(Packet& pkt) {
     if (!_dynamic_shared || !_pfc_enabled) return;
+    if (FabricAudit::enabled())
+        _audit_pg_bytes[priorityGroup(pkt)] += pkt.size() + 48;
     SharedBufferSwitch* shared = dynamic_cast<SharedBufferSwitch*>(_switch);
     (void)pkt;
     for (uint32_t pg = 1; pg < PFC_CLASSES; ++pg) {
@@ -148,12 +186,21 @@ void LosslessInputQueue::discardUnadmitted(Packet& pkt) {
     _queuesize -= pkt.size();
 }
 
+void LosslessInputQueue::accountTrimmedBytes(uint64_t bytes) {
+    assert((uint64_t)_queuesize >= bytes);
+    _queuesize -= bytes;
+}
+
 void LosslessInputQueue::completedService(Packet& pkt){
     _queuesize -= pkt.size();
 
     //unblock if that is the case
     assert(_queuesize >= 0);
     const uint32_t pg = priorityGroup(pkt);
+    if (FabricAudit::enabled() && _dynamic_shared && _pfc_enabled && pg) {
+        assert(_audit_pg_bytes[pg] >= pkt.size() + 48U);
+        _audit_pg_bytes[pg] -= pkt.size() + 48;
+    }
     if (_dynamic_shared) {
         SharedBufferSwitch* shared = dynamic_cast<SharedBufferSwitch*>(_switch);
         if (pg && _pause_remote[pg] && _mmu_paused[pg] &&
@@ -166,9 +213,24 @@ void LosslessInputQueue::completedService(Packet& pkt){
 }
 
 void LosslessInputQueue::refreshPause(uint32_t pg) {
+    if (_pause_remote[pg] && _mmu_paused[pg])
+        return;
+    if (_first_pause_ps == UINT64_MAX)
+        _first_pause_ps = eventlist().now();
+    if (!_pause_interval_active[pg]) {
+        _pause_interval_active[pg] = true;
+        _pause_started_at[pg] = eventlist().now();
+    }
     _mmu_paused[pg] = true;
     _pause_remote[pg] = true;
     ++_pause_events;
+    if (FabricAudit::enabled()) {
+        BaseQueue* upstream=dynamic_cast<BaseQueue*>(getRemoteEndpoint());
+        SharedBufferSwitch* shared=dynamic_cast<SharedBufferSwitch*>(_switch);
+        FabricAudit::instance().xoff(upstream ? (const void*)upstream : this,
+            upstream ? upstream->nodename() : _nodename, pg, eventlist().now(),
+            _audit_pg_bytes[pg], shared ? shared->shared_pause_threshold(pg) : _high_threshold);
+    }
     sendPause(5, pg);
     eventlist().reschedulePendingSource(*_pfc_timers[pg],
         eventlist().now() + timeFromUs((uint32_t)5));
@@ -178,7 +240,16 @@ void LosslessInputQueue::sendResume(uint32_t pg) {
     eventlist().cancelPendingSource(*_pfc_timers[pg]);
     _mmu_paused[pg] = false;
     _pause_remote[pg] = false;
+    if (_pause_interval_active[pg]) {
+        _paused_time_ps += eventlist().now() - _pause_started_at[pg];
+        _pause_interval_active[pg] = false;
+    }
     ++_resume_events;
+    if (FabricAudit::enabled()) {
+        BaseQueue* upstream=dynamic_cast<BaseQueue*>(getRemoteEndpoint());
+        FabricAudit::instance().xon(upstream ? (const void*)upstream : this,
+            upstream ? upstream->nodename() : _nodename, pg, eventlist().now());
+    }
     sendPause(0, pg);
 }
 
@@ -187,6 +258,27 @@ void LosslessInputQueue::PfcStateTimer::doNextEvent() {
 }
 
 void LosslessInputQueue::pauseTimerExpired(uint32_t pg) {
+    if (_pause_remote[pg]) {
+        if (_dynamic_shared) {
+            SharedBufferSwitch* shared =
+                dynamic_cast<SharedBufferSwitch*>(_switch);
+            assert(shared);
+            if (!shared->shared_should_resume(this, pg)) {
+                if (FabricAudit::enabled()) {
+                    BaseQueue* upstream=dynamic_cast<BaseQueue*>(getRemoteEndpoint());
+                    ++FabricAudit::instance().port(upstream ? (const void*)upstream : this,
+                        upstream ? upstream->nodename() : _nodename).pg[pg].refresh;
+                }
+                sendPause(5, pg);
+                eventlist().sourceIsPending(
+                    *_pfc_timers[pg],
+                    eventlist().now() + timeFromUs((uint32_t)5));
+                return;
+            }
+        }
+        sendResume(pg);
+        return;
+    }
     _mmu_paused[pg] = false;
 }
 

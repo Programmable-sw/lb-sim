@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible 64-path SGLB min-choice scan on the 256-host topology."""
+"""Reproducible 64-path GLB min-choice scan on the 256-host topology."""
 
 import argparse
 import concurrent.futures
@@ -160,16 +160,16 @@ def build_command(sim, traffic, output, connections, seed, workload,
     command = [
         str(sim), "-o", str(output), "-tm", str(traffic),
         "-nodes", str(NODES), "-conns", str(connections), "-tiers", "2",
-        "-lb", "sglb", "-linkspeed", "400000",
+        "-lb", "glb", "-linkspeed", "400000",
         "-queue_type", "composite_ecn_lb", "-host_queue_type", "prio",
         "-mtu", "4096", "-end", str(end_us), "-paths", str(PATHS),
         "-seed", str(seed), "-cc", "dctcp_variant", "-roce_rx_mode", "sp",
         "-roce_sack_bitmap_bits", "64", "-roce_transport_semantics",
         "mrc_exact_bounded", "-roce_trim_recovery", "exact",
         "-hop_latency", "0.5", "-switch_latency", "0.5",
-        "-queue_cv_sample_us", "100", "-sglb_min_choices",
-        str(min_choices), "-sglb_update_us", "1",
-        "-sglb_gcn_update_us", "15", "-sglb_gcn_aging_us", "30",
+        "-queue_cv_sample_us", "100", "-glb_min_choices",
+        str(min_choices), "-glb_update_us", "1",
+        "-glb_gcn_update_us", "15", "-glb_gcn_aging_us", "30",
     ]
     if workload == WORKLOADS[2]:
         command.extend([
@@ -226,13 +226,13 @@ def validate_specs(specs, args):
         if command[0] != simulator:
             raise ValueError("simulator path mismatch")
         for option, expected in (
-                ("-nodes", "256"), ("-tiers", "2"), ("-lb", "sglb"),
-                ("-paths", "64"), ("-sglb_update_us", "1"),
-                ("-sglb_gcn_update_us", "15"),
-                ("-sglb_gcn_aging_us", "30")):
+                ("-nodes", "256"), ("-tiers", "2"), ("-lb", "glb"),
+                ("-paths", "64"), ("-glb_update_us", "1"),
+                ("-glb_gcn_update_us", "15"),
+                ("-glb_gcn_aging_us", "30")):
             if command[command.index(option) + 1] != expected:
                 raise ValueError(f"cell {key}: incorrect {option}")
-        if command[command.index("-sglb_min_choices") + 1] != str(
+        if command[command.index("-glb_min_choices") + 1] != str(
                 spec.min_choices):
             raise ValueError(f"cell {key}: min-choice mismatch")
         if (spec.traffic.exists()
@@ -252,7 +252,7 @@ def _diag(text, prefix):
 
 def _config_ok(text, spec, returncode):
     config_prefix = (
-        "SGLB effective config: score mode nmrc_quantized_topk, "
+        "GLB effective config: score mode nmrc_quantized_topk, "
         "OFAT factor real_gcn_raw_linear, local quality update 1us, "
         "GCN update 15us, aging 30us,"
     )
@@ -280,8 +280,8 @@ def parse_run(spec, text, returncode, runtime_s):
     roce = _diag(text, "RoceDiag")
     queue = _diag(text, "QueueDiag")
     cv = _diag(text, "QueueCvDiag")
-    route = _diag(text, "SglbRouteDiag")
-    paper = _diag(text, "PaperSglbDiag")
+    route = _diag(text, "GlbRouteDiag")
+    paper = _diag(text, "PaperGlbDiag")
     new_retx = metrics.NEW_RETX_RE.search(text)
     if new_retx is None:
         raise ValueError("missing packet retransmission summary")
@@ -548,7 +548,7 @@ def write_report(path, ranked, rankings, pareto, sample_scale=1.0):
         "fixed-hotspot traffic remain full; WebSearch uses the scaled arrival "
         "window and A2A uses the scaled per-source message volume."
     )
-    content = f"""# SGLB min-choice scan (64 paths, 256 hosts)
+    content = f"""# GLB min-choice scan (64 paths, 256 hosts)
 
 {lead}
 

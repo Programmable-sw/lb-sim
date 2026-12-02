@@ -868,11 +868,11 @@ def test_alltoall_background_args(module):
         (1 << 30, "1000"),
     ):
         assert module.alltoall_background_args(size_bytes, True) == [
-            "-sglb_background",
-            "-sglb_bg_links_per_direction", "2",
-            "-sglb_bg_rate_gbps", "350",
-            "-sglb_bg_on_us", tau_us,
-            "-sglb_bg_off_us", tau_us,
+            "-glb_background",
+            "-glb_bg_links_per_direction", "2",
+            "-glb_bg_rate_gbps", "350",
+            "-glb_bg_on_us", tau_us,
+            "-glb_bg_off_us", tau_us,
         ]
 
     for unsupported in (1, 4 << 20, 128 << 20, True):

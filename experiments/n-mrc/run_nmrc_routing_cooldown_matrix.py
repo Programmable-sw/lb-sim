@@ -188,7 +188,7 @@ def config_ok(text, case, returncode):
     ) + case.variant.required_tokens
     condition_required = []
     if case.scenario.background:
-        condition_required.append("SGLB fixed-link background enabled")
+        condition_required.append("GLB fixed-link background enabled")
     if case.scenario.degraded:
         condition_required.append(
             "Slow ToR-to-agg uplinks "

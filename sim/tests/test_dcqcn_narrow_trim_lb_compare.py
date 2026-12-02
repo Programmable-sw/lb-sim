@@ -32,7 +32,7 @@ def main():
         "full_global_p16_256mib_background_on",
         "full_global_p4_64mib_background_off",
     )
-    assert tuple(runner.SCHEMES) == ("sglb", "ar", "reps", "mrc")
+    assert tuple(runner.SCHEMES) == ("glb", "ar", "reps", "mrc")
     assert tuple(runner.VARIANTS) == (
         "natural_cumulative", "natural_exact",
         "narrow_cumulative", "narrow_exact",

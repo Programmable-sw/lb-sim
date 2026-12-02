@@ -14,7 +14,7 @@ BASELINE = ROOT / "experiments/n-mrc/output/n-mrc-results"
 DEFAULT_OUT = (
     ROOT / "experiments/n-mrc/output/"
     "nmrc_graded_selective_cooldown_p4_seed13_20260725")
-SCHEMES = ("ops", "reps", "mrc", "sglb", "n-mrc")
+SCHEMES = ("ops", "reps", "mrc", "glb", "n-mrc")
 DIAG_FIELDS = (
     "HybridNmrcDiag.reroutes",
     "HybridNmrcDiag.graded_cooldown_requested",

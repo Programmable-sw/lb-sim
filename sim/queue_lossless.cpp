@@ -77,6 +77,7 @@ LosslessQueue::receivePacket(Packet& pkt)
     Packet* pkt_p = &pkt;
     _enqueued.push(pkt_p);
     _queuesize += pkt.size();
+    notify_activity(pkt);
 
     //send PAUSE notifications if that is the case!
     if (_queuesize > _high_threshold && _state_recv!=PAUSED){
@@ -115,6 +116,7 @@ void LosslessQueue::completeService(){
     //_enqueued.pop_back();
     Packet* pkt = _enqueued.pop();
     _queuesize -= pkt->size();
+    notify_activity(*pkt, drainTime(pkt));
     
     pkt->flow().logTraffic(*pkt, *this, TrafficLogger::PKT_DEPART);
 

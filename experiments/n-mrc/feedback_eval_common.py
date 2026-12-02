@@ -511,11 +511,11 @@ def alltoall_background_args(flow_size_bytes, enabled):
         )
     tau_us = tau_by_size[flow_size_bytes]
     return [
-        "-sglb_background",
-        "-sglb_bg_links_per_direction", "2",
-        "-sglb_bg_rate_gbps", "350",
-        "-sglb_bg_on_us", tau_us,
-        "-sglb_bg_off_us", tau_us,
+        "-glb_background",
+        "-glb_bg_links_per_direction", "2",
+        "-glb_bg_rate_gbps", "350",
+        "-glb_bg_on_us", tau_us,
+        "-glb_bg_off_us", tau_us,
     ]
 
 

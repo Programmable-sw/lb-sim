@@ -39,7 +39,7 @@ def main():
     assert tuple(runner.SCHEMES) == (
         "nmrc_encoded_better_ge3",
         "netaware",
-        "sglb",
+        "glb",
         "ar",
         "mrc",
         "reps",
@@ -113,8 +113,8 @@ def main():
             expected_lb = {
                 "nmrc_encoded_better_ge3": "n-mrc",
                 "netaware": "netaware",
-                "sglb": "sglb",
-                "ar": "adaptive-routing",
+                "glb": "glb",
+                "ar": "ar",
                 "mrc": "mrc",
                 "reps": "reps",
             }[scheme]
@@ -209,7 +209,7 @@ def main():
             "netaware": (
                 "weight_adaptation good_share_cap\n"
                 "NetawareDiag samples=10 feedbacks=2\n"),
-            "sglb": "SglbRouteDiag route_calls=10\n",
+            "glb": "GlbRouteDiag route_calls=10\n",
             "ar": "Adaptive routing granularity packet\n",
             "mrc": (
                 "MrcPolicyDiag policy=skip_once "
@@ -258,7 +258,7 @@ def main():
             "scenario": "healthy_permutation_16mib",
             "kind": "point_to_point",
             "scheme": "ar",
-            "lb_name": "adaptive-routing",
+            "lb_name": "ar",
             "variant": "mrc_exact_bounded",
             "cc_mode": "dctcp_variant",
             "inflate_diag": "disabled",
@@ -266,7 +266,7 @@ def main():
             "seed": 13,
             "traffic_sha256": "a" * 64,
             "case_dir": case_dir,
-            "command": ["sim", "-lb", "adaptive-routing"],
+            "command": ["sim", "-lb", "ar"],
             "expected_flows": 2,
             "flows_data": flows,
         }

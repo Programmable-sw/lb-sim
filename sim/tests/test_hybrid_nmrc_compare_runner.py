@@ -69,7 +69,7 @@ def main():
         "nmrc_random_matched_better_ge3",
         "nmrc_random32_any_better",
         "nmrc_random32_better_ge3",
-        "sglb",
+        "glb",
         "adaptive_routing",
         "netaware",
         "mrc",
@@ -106,7 +106,7 @@ def main():
         assert len(selected_specs) == 36
         expected_order = [
             "nmrc_encoded_better_ge3",
-            "sglb",
+            "glb",
             "adaptive_routing",
             "netaware",
             "mrc",
@@ -173,8 +173,8 @@ def main():
             assert required in commands, required
         assert "-lb n-mrc -nmrc_ev_mode encoded " in commands
         assert "-nmrc_reroute_policy better_ge3 -nmrc_fastcnp on" in commands
-        assert "-lb sglb" in commands
-        assert "-lb adaptive-routing" in commands
+        assert "-lb glb" in commands
+        assert "-lb ar" in commands
         assert "-lb netaware" in commands
         assert "-lb mrc" in commands
         assert "-mrc_cooldown_mode" not in commands

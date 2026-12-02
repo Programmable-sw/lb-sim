@@ -10,10 +10,16 @@
 using std::vector;
 
 int main() {
+    assert(FatTreeSwitch::_paper_sglb_selection_mode ==
+           FatTreeSwitch::PAPER_SGLB_TOPK);
+    assert(FatTreeSwitch::paper_sglb_reuse_flowlet(
+        100, 100 + timeFromUs(10.0) - 1, timeFromUs(10.0)));
+    assert(!FatTreeSwitch::paper_sglb_reuse_flowlet(
+        100, 100 + timeFromUs(10.0), timeFromUs(10.0)));
     FatTreeSwitch::configure_sglb_scheme_defaults(false);
     assert(FatTreeSwitch::_sglb_ofat_factor ==
            FatTreeSwitch::SGLB_OFAT_REAL_GCN_RAW_LINEAR);
-    assert(FatTreeSwitch::_sglb_min_choices == 20);
+    assert(FatTreeSwitch::_sglb_min_choices == 1);
     assert(FatTreeSwitch::_sglb_gcn_update_interval == timeFromUs(15.0));
     assert(FatTreeSwitch::_sglb_nmrc_degraded_threshold == 0.05);
     assert(FatTreeSwitch::_sglb_nmrc_bad_threshold == 0.10);
@@ -132,6 +138,12 @@ int main() {
         FatTreeSwitch::paper_sglb_strict_k_by_level(
             fill_levels, fill_available, fill_keys, 3);
     assert((strict_filled == vector<uint32_t>{3, 2, 1}));
+    assert(FatTreeSwitch::paper_sglb_strict_k_by_level(
+        fill_levels, fill_available, fill_keys, 1).size() == 1);
+    assert(FatTreeSwitch::paper_sglb_strict_k_by_level(
+        fill_levels, fill_available, fill_keys, 2).size() == 2);
+    assert(FatTreeSwitch::paper_sglb_strict_k_by_level(
+        fill_levels, fill_available, fill_keys, 4).size() == 4);
 
     assert(FatTreeSwitch::_sglb_candidate_policy ==
            FatTreeSwitch::SGLB_CANDIDATE_WHOLE_GRADE_MIN);

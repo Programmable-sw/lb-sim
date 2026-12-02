@@ -355,7 +355,7 @@ class RoceAck : public Packet {
 class RoceNack : public Packet {
  public:
     typedef RocePacket::seq_t seq_t;
-    typedef enum {LOSS = 0, TRIM = 1, OOO = 2} nack_reason_t;
+    typedef enum {LOSS = 0, TRIM = 1, OOO = 2, OVERFLOW = 3} nack_reason_t;
 
     inline static RoceNack* newpkt(PacketFlow &flow, const Route &route,
                                   seq_t ackno,

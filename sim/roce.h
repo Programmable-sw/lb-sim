@@ -25,6 +25,11 @@
 #include "eventlist.h"
 #include "eth_pause_packet.h"
 #include "trigger.h"
+#include "roce_nic.h"
+#include <memory>
+#include "reps_artifact/freezing.h"
+#include "mrc_nscc.h"
+#include "conflict_transport_audit.h"
 
 #define timeInf 0
 
@@ -37,20 +42,70 @@
 class RoceSink;
 class Switch;
 
-class RoceSrc : public BaseQueue, public TriggerTarget {
+class RoceSrc : public BaseQueue, public TriggerTarget, public RoceNicClient {
     friend class RoceSink;
 public:
+    void dumpConflictAudit(std::ostream&, uint64_t now);
+    void conflictNicState(bool paused, bool busy);
+    void conflictWaitUpdate();
+    bool a2aObserved() const {return A2aQaAudit::enabled() && !background_traffic();}
+    void a2aFinish();
+    void a2aNicOwner(uint32_t owner,bool data) {
+        bool other=data && owner!=_flow.flow_id();
+        if(a2aObserved() && other!=_a2a.other_data) {_a2a.advance(eventlist().now());_a2a.other_data=other;}
+    }
+    bool conflictSelected() const {
+        return ConflictTransportAudit::selected(std::getenv("HTSIM_CONFLICT_TRACE_FLOWS"), _flow.flow_id());
+    }
+    struct ConflictNsccScope {
+        RoceSrc& src; const char* kind; MrcNscc before;
+        ConflictNsccScope(RoceSrc& s, const char* k):src(s),kind(k),before((s.conflictSelected()||s.a2aObserved())?s._mrc_nscc:MrcNscc()) {}
+        ~ConflictNsccScope();
+    };
+    bool nicEligible();
+    simtime_picosec nicNextTime() const;
+    bool nicSend();
+    // Observation only: pending work, independent of CC eligibility/PFC state.
+    bool nicAuditPending() const {
+        if (!_flow_started || _done) return false;
+        if (!_flow_size || _highest_sent < _flow_size) return true;
+        for (auto psn : _rtx_queue.contents()) {
+            if (psn <= _last_acked || psn > _highest_sent || (_flow_size && psn > _flow_size)) continue;
+            auto found = _bounded_packets.find(psn);
+            if (found == _bounded_packets.end() || found->second.state != BOUNDED_ACKED) return true;
+        }
+        return false;
+    }
+    void auditNicPending() const {
+        if (FabricAudit::enabled() && _nic) _nic->auditPendingChanged();
+    }
+    struct NicAuditScope {
+        RoceSrc& src;
+        explicit NicAuditScope(RoceSrc& s):src(s) {}
+        ~NicAuditScope() { src.auditNicPending(); src.conflictWaitUpdate(); }
+    };
+    void setMprdmaBaseRtt(simtime_picosec rtt) { assert(rtt); _mprdma_base_rtt = rtt; }
+    void setMrcNetworkRtt(simtime_picosec rtt) {
+        assert(rtt);
+        _mrc_network_rtt = rtt;
+        if (_flow_lb_mode == LB_MRC && _cc_mode == CC_NSCC)
+            reset_congestion_control();
+    }
     typedef enum {LB_ECMP = 0, LB_REPS = 1, LB_CONWEAVE = 2, LB_NDP = 3, LB_RR = 4, LB_OPS = 5, LB_MRC = 6, LB_STOR = 7, LB_NETAWARE = 8, LB_NMRC = 9, LB_MPRDMA = 10, LB_CONGA = 11} lb_mode_t;
     typedef enum {
         CC_NONE = 0,
         CC_DCTCP_VARIANT = 1,
         CC_DCQCN = 2,
-        CC_DCTCP_VARIANT_NODUP_OLD = 3
+        CC_NSCC = 3
     } cc_mode_t;
-    typedef enum {RX_GBN = 0, RX_SP_RETX_QUEUE = 1} rx_mode_t;
     typedef enum {
-        TRANSPORT_LEGACY = 0,
-        TRANSPORT_MRC_EXACT_BOUNDED = 1
+        RX_GBN = 0,
+        RX_SP_RETX_QUEUE = 1,
+        RX_TRACKED_64 = 2
+    } rx_mode_t;
+    typedef enum {
+        TRANSPORT_GBN = 0,
+        TRANSPORT_SACK = 1
     } transport_semantics_t;
     typedef enum {
         TRIM_RECOVERY_CUMULATIVE = 0,
@@ -102,16 +157,45 @@ public:
     inline void set_flowid(flowid_t flow_id) { _flow.set_flowid(flow_id);}
     inline void set_flow_ecmp_override(bool enabled) {
         _flow_lb_mode = enabled ? LB_ECMP : _lb_mode;
+        if (enabled)
+            _flow_packet_spraying = false;
         _flow.set_background_traffic(enabled);
     }
     inline bool background_traffic() const {
         return _flow.background_traffic();
     }
+    void set_flow_cc_override(cc_mode_t mode) {
+        _cc_mode = mode;
+        reset_congestion_control();
+    }
+    cc_mode_t congestionControlForDiag() const { return _cc_mode; }
+    inline bool done() const { return _done; }
+    struct FlowStateDiag {
+        bool started;
+        bool done;
+        bool paused;
+        bool send_pending;
+        bool retransmit_pending;
+        uint64_t highest_sent;
+        uint64_t last_acked;
+        uint64_t flow_size;
+        double cwnd_pkts;
+        simtime_picosec rtx_timeout;
+    };
+    FlowStateDiag flowStateForDiag() const;
 
 
     static void setMinRTO(uint32_t min_rto_in_us) {_min_rto = timeFromUs((uint32_t)min_rto_in_us);}
     static void setHighRTO(uint32_t high_rto_in_us) {_rto_high = high_rto_in_us ? timeFromUs((uint32_t)high_rto_in_us) : 0;}
     static void setReceiveMode(rx_mode_t mode) {_rx_mode = mode;}
+    static bool selectiveReceiveMode() {
+        return _rx_mode == RX_SP_RETX_QUEUE || _rx_mode == RX_TRACKED_64;
+    }
+    static const char* receiveModeName() {
+        if (_rx_mode == RX_SP_RETX_QUEUE) return "sp";
+        if (_rx_mode == RX_TRACKED_64) return "tracked-64";
+        return "gbn";
+    }
     static void setTransportSemantics(transport_semantics_t semantics) {
         _transport_semantics = semantics;
     }
@@ -119,8 +203,8 @@ public:
         return _transport_semantics;
     }
     static const char* transportSemanticsName() {
-        return _transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED ?
-            "mrc_exact_bounded" : "legacy";
+        return _transport_semantics == TRANSPORT_SACK ?
+            "sack" : "gbn";
     }
     static uint32_t normalizeSackBitmapBits(uint32_t bits) {
         return bits <= ROCE_SACK_BITMAP_BITS_DEFAULT ?
@@ -132,6 +216,9 @@ public:
     static void setOooWindowPkts(uint32_t pkts) {_ooo_window_pkts = pkts ? pkts : 1;}
     static void setNackInterval(simtime_picosec interval) {_nack_interval = interval;}
     static void setLoadBalancing(lb_mode_t mode) {_lb_mode = mode;}
+    static void setPacketSprayingReceiver(bool enabled) {
+        _packet_spraying_receiver = enabled;
+    }
     static void setPathEntropySize(uint32_t paths) {_path_entropy_size = paths ? paths : 1;}
     static void setNmrcEvSeed(uint32_t seed);
     static uint32_t nmrcEvSeed();
@@ -143,6 +230,8 @@ public:
     static const char* nmrcAllCoolingPolicyName();
     static void setRepsBufferSize(uint32_t size) {_reps_buffer_size = size ? size : 1;}
     static void setRepsWarmupPkts(uint32_t pkts) {_reps_warmup_pkts = pkts;}
+    static bool _reps_trimming_enabled;
+    static void setRepsTrimmingEnabled(bool enabled) {_reps_trimming_enabled = enabled;}
     static void setHostsPerTor(uint32_t hosts) {_hosts_per_tor = hosts ? hosts : 1;}
     static void setCongaUplinks(uint32_t uplinks) {_conga_uplinks = uplinks ? uplinks : 1;}
     static void resetCongaSharedState();
@@ -234,7 +323,7 @@ public:
     static void setConweaveRttThreshold(simtime_picosec threshold) {_conweave_rtt_threshold = threshold;}
     static void setConweaveMinRerouteGap(simtime_picosec gap) {_conweave_min_reroute_gap = gap;}
     static void setNdpInitialWindow(uint32_t pkts) {_ndp_initial_window = pkts ? pkts : 1;}
-    static void setCongestionControl(cc_mode_t mode) {_cc_mode = mode;}
+    static void setCongestionControl(cc_mode_t mode) {_default_cc_mode = mode;}
     static void setTrimRecoveryMode(trim_recovery_mode_t mode) {
         _trim_recovery_mode = mode;
     }
@@ -251,6 +340,8 @@ public:
     static void setDcqcnG(double g) {_dcqcn_g = g;}
     static void setDcqcnInitialAlpha(double alpha) {_dcqcn_initial_alpha = alpha;}
     static void setDcqcnAiRate(linkspeed_bps rate) {_dcqcn_ai_rate = rate;}
+    static void setDcqcnHaiRate(linkspeed_bps rate) {_dcqcn_hai_rate = rate;}
+    static void setDcqcnDecreaseInterval(simtime_picosec interval) {_dcqcn_decrease_interval = interval;}
     static void setDcqcnMinRate(linkspeed_bps rate) {_dcqcn_min_rate = rate;}
     static void setDcqcnByteCounter(mem_b bytes) {_dcqcn_byte_counter = bytes;}
     static void setDcqcnFastRecoverySteps(uint32_t steps) {_dcqcn_fast_recovery_steps = steps;}
@@ -260,6 +351,25 @@ public:
     static void setDcqcnNackReaction(dcqcn_nack_reaction_t reaction) {_dcqcn_nack_reaction = reaction;}
     static void setDcqcnNackReaction(uint32_t reaction) {_dcqcn_nack_reaction = (dcqcn_nack_reaction_t)reaction;}
     static void printDcqcnConfiguration(std::ostream& out);
+    static void setNsccTargetQdelay(simtime_picosec delay) {
+        _nscc_target_qdelay = delay ? delay : 1;
+    }
+    static void setNsccReferenceRtt(simtime_picosec rtt) {
+        _nscc_reference_rtt = rtt ? rtt : 1;
+    }
+    static void printNsccConfiguration(std::ostream& out);
+    static void printNsccDiag(std::ostream& out);
+    struct NsccDiag {
+        int64_t inflight_bytes;
+        double cwnd_bytes;
+        simtime_picosec base_rtt;
+        uint64_t proportional_increases;
+        uint64_t fair_increases;
+        uint64_t fast_increases;
+        uint64_t multiplicative_decreases;
+        uint64_t quick_adapts;
+    };
+    NsccDiag nsccDiag() const;
 
     void set_flowsize(uint64_t flow_size_in_bytes) {
         _flow_size = flow_size_in_bytes;
@@ -467,14 +577,18 @@ public:
     uint32_t _acked_packets;
     uint32_t _pathid;
     uint32_t _mprdma_last_vp;
+    uint32_t _mprdma_selected_vp;
     RocePacket::seq_t _mprdma_snd_ooh;
     uint32_t _mprdma_ool_delta_pkts;
     uint64_t _mprdma_send_count;
     simtime_picosec _mprdma_last_probe;
+    simtime_picosec _mprdma_burst_deadline;
     bool _mprdma_ack_valid;
-    std::vector<bool> _mprdma_pruned;
-    std::map<RocePacket::seq_t, uint32_t> _mprdma_seq_vp;
+    bool _mprdma_timeout_recovery;
     std::deque<uint32_t> _mprdma_ack_clock;
+    std::map<RocePacket::seq_t, uint32_t> _mprdma_outstanding;
+    std::set<RocePacket::seq_t> _mprdma_confirmed;
+    uint32_t _mprdma_initial;
     uint32_t _conga_flowlet_path;
     simtime_picosec _conga_last_send;
 
@@ -497,6 +611,12 @@ public:
     uint16_t _state_send;
 
     bool send_packet();
+    bool mprdma_new_send_allowed() const;
+    int64_t mprdma_available_window() const;
+    bool bounded_packet_receiver() const {
+        return _rx_mode == RX_SP_RETX_QUEUE &&
+            _transport_semantics == TRANSPORT_SACK;
+    }
 
     virtual const string& nodename() { return _nodename; }
     inline uint32_t flow_id() const { return _flow.flow_id();}
@@ -516,7 +636,9 @@ public:
     static uint32_t _ooo_window_pkts;
     static simtime_picosec _nack_interval;
     static lb_mode_t _lb_mode;
+    static bool _packet_spraying_receiver;
     lb_mode_t _flow_lb_mode;
+    bool _flow_packet_spraying;
     static uint32_t _path_entropy_size;
     static uint32_t _nmrc_ev_seed;
     static nmrc_endpoint_policy_t _nmrc_endpoint_policy;
@@ -539,7 +661,7 @@ public:
     static simtime_picosec _conweave_rtt_threshold;
     static simtime_picosec _conweave_min_reroute_gap;
     static uint32_t _ndp_initial_window;
-    static cc_mode_t _cc_mode;
+    static cc_mode_t _default_cc_mode;
     static trim_recovery_mode_t _trim_recovery_mode;
     static uint32_t _cc_initial_cwnd_pkts;
     static uint32_t _cc_min_cwnd_pkts;
@@ -547,6 +669,8 @@ public:
     static double _dcqcn_g;
     static double _dcqcn_initial_alpha;
     static linkspeed_bps _dcqcn_ai_rate;
+    static linkspeed_bps _dcqcn_hai_rate;
+    static simtime_picosec _dcqcn_decrease_interval;
     static linkspeed_bps _dcqcn_min_rate;
     static mem_b _dcqcn_byte_counter;
     static uint32_t _dcqcn_fast_recovery_steps;
@@ -554,10 +678,32 @@ public:
     static simtime_picosec _dcqcn_rate_increase_interval;
     static simtime_picosec _dcqcn_cnp_interval;
     static dcqcn_nack_reaction_t _dcqcn_nack_reaction;
+    static simtime_picosec _nscc_target_qdelay;
+    static simtime_picosec _nscc_reference_rtt;
+    static double _nscc_gamma;
+    static uint64_t _nscc_diag_proportional;
+    static uint64_t _nscc_diag_fair;
+    static uint64_t _nscc_diag_fast;
+    static uint64_t _nscc_diag_md;
+    static uint64_t _nscc_diag_quick;
+    static double _nscc_diag_min_cwnd_bytes;
+    static double _nscc_diag_max_cwnd_bytes;
 
     PacketFlow _flow;
 
 private:
+    ConflictTransportAudit _conflict_wait;
+    A2aQaFlow _a2a;
+    uint32_t _a2a_feedback_ev=UINT32_MAX,_a2a_feedback_path=UINT32_MAX;
+    uint64_t _a2a_feedback_ts=0,_a2a_feedback_cack=0;
+    bool _conflict_nic_paused=false, _conflict_nic_busy=false;
+    unsigned _conflict_last_mask=0;
+    struct ConflictTransmission { uint64_t ts; uint32_t ev,path; unsigned attempt; };
+    std::map<uint64_t,ConflictTransmission> _conflict_sent;
+    std::map<std::pair<uint64_t,uint64_t>,ConflictTransmission> _conflict_history;
+    const char* _conflict_loss_kind="loss";
+    uint64_t _conflict_feedback_psn=0, _conflict_raw_rtt=0;
+    bool _conflict_ecn=false;
     // Housekeeping
     RoceLogger* _logger;
     Trigger* _end_trigger;
@@ -580,6 +726,8 @@ private:
     EventList::Handle _send_event_handle;
     simtime_picosec _rtx_timeout;
     bool _send_event_pending;
+    RoceNicQueue* _nic;
+    simtime_picosec _mprdma_base_rtt;
     bool _done;
 
     void schedule_send(simtime_picosec when);
@@ -595,8 +743,13 @@ private:
                         bool old_duplicate = false,
                         bool ecn = false,
                         double delta = 0.0) const;
-    void update_congestion_control_on_ack(const RoceAck& ack, double newly_acked_pkts);
-    void update_congestion_control_on_nack();
+    void update_congestion_control_on_ack(const RoceAck& ack, double newly_acked_pkts,
+                                          simtime_picosec measured_rtt = 0);
+    void update_congestion_control_on_nack(bool congestion_loss = true);
+    void nscc_on_ack(bool ecn, uint64_t newly_acked_bytes,
+                     simtime_picosec measured_rtt);
+    void nscc_quick_adapt();
+    void sync_nscc_window();
     bool has_retransmit_work() const;
     void clean_retransmit_queue();
     void reset_sack_recovery_state();
@@ -622,7 +775,19 @@ private:
     void dcqcn_maybe_increase(double newly_acked_pkts);
     void dcqcn_increase_rate();
     void clamp_dcqcn_rate();
+    class DcqcnTimer : public EventSource {
+    public:
+        DcqcnTimer(RoceSrc& src, EventList& eventlist)
+            : EventSource(eventlist, "roce_dcqcn_timer"), _src(src) {}
+        virtual void doNextEvent() { _src.dcqcn_timer_hook(); }
+    private:
+        RoceSrc& _src;
+    };
+    void arm_dcqcn_timer();
+    void cancel_dcqcn_timer();
+    void dcqcn_timer_hook();
     double _cc_cwnd_pkts;
+    cc_mode_t _cc_mode;
     double _cc_inflate_pkts;
     double _dcqcn_alpha;
     double _dcqcn_current_rate;
@@ -631,13 +796,34 @@ private:
     uint32_t _dcqcn_recovery_count;
     bool _dcqcn_seen_cnp;
     bool _dcqcn_marked_since_alpha;
+    bool _dcqcn_decrease_cnp_arrived;
+    simtime_picosec _dcqcn_next_decrease;
     simtime_picosec _dcqcn_last_cnp;
     simtime_picosec _dcqcn_next_alpha_update;
     simtime_picosec _dcqcn_next_rate_increase;
+    DcqcnTimer _dcqcn_timer;
+    bool _dcqcn_timer_pending;
+    simtime_picosec _dcqcn_timer_time;
+    int64_t _nscc_inflight_bytes;
+    double _nscc_cwnd_bytes;
+    double _nscc_accumulated_increase_bytes;
+    uint64_t _nscc_received_bytes;
+    uint64_t _nscc_epoch_received_bytes;
+    simtime_picosec _nscc_epoch_start;
+    simtime_picosec _nscc_last_decrease;
+    bool _nscc_fast_increase;
+    uint64_t _nscc_fast_increase_count;
+    simtime_picosec _nscc_avg_qdelay;
+    simtime_picosec _nscc_last_adjust;
+    uint64_t _nscc_proportional_increases;
+    uint64_t _nscc_fair_increases;
+    uint64_t _nscc_fast_increases;
+    uint64_t _nscc_multiplicative_decreases;
+    uint64_t _nscc_quick_adapts;
 
     uint32_t choose_path(Packet::PktPriority priority, bool retransmitted);
     void update_reps(const RoceAck& ack);
-    void update_mprdma(const RoceAck& ack);
+    void update_mprdma(const RoceAck& ack, double newly_acked_pkts = 1.0);
     void update_conweave(const RoceAck& ack, simtime_picosec rtt);
     void update_netaware(const RoceAck& ack);
     void processFastCnp(const RoceFastCnp& fast_cnp);
@@ -645,6 +831,32 @@ private:
     void update_stor(const RoceAck& ack);
     void update_stor(const RoceNack& nack);
     bool mrc_path_state_enabled() const { return _flow_lb_mode == LB_MRC; }
+    bool mrc_reliable_sender() const {
+        return _flow_lb_mode == LB_MRC && _transport_semantics == TRANSPORT_SACK &&
+            selectiveReceiveMode();
+    }
+    uint32_t mrc_send_range_pkts() const {
+        // Compatibility adapter: bounded-64 is NOT OCP's 128-packet MPR unit.
+        return bounded_packet_receiver() ? _sack_bitmap_bits : 128;
+    }
+    bool mrc_psn_in_range(RocePacket::seq_t psn) const {
+        if (!mrc_reliable_sender()) return true;
+        const RocePacket::seq_t first = _last_acked + 1;
+        // Internally PSNs are extended byte positions, so subtraction remains
+        // correct across a modulo-24 wire packet-PSN wrap (no alias revival).
+        return psn >= first && (psn - first) / _mss < mrc_send_range_pkts();
+    }
+    bool fresh_send_allowed() const {
+        return congestion_window_allows_send() && mprdma_new_send_allowed() &&
+            mrc_psn_in_range(_highest_sent + 1);
+    }
+    RocePacket::seq_t _mrc_recovery_cack = 0;
+    uint64_t _mrc_oor_nacks = 0;
+    void mrc_finish_from_feedback();
+    bool mrc_nscc_enabled() const { return _flow_lb_mode == LB_MRC && _cc_mode == CC_NSCC; }
+    void sync_mrc_nscc_state();
+    MrcNscc _mrc_nscc;
+    simtime_picosec _mrc_network_rtt = timeFromUs(7.0);
     std::vector<uint32_t> build_mrc_ev_order(uint32_t path_space) const;
     void reset_rr_paths();
     void init_rr_paths(uint32_t path_space);
@@ -739,12 +951,6 @@ private:
     uint32_t choose_ndp_path(uint32_t path_space);
     void grant_ndp_credit(uint32_t credits = 1);
 
-    struct RepsBufferEntry {
-        uint32_t cached_ev;
-        bool valid;
-        bool initialized;
-        RepsBufferEntry() : cached_ev(0), valid(false), initialized(false) {}
-    };
     enum MrcPathState {
         MRC_EV_DENIED = 0,
         MRC_EV_GOOD = 1,
@@ -888,15 +1094,10 @@ private:
     void reset_reps_buffer();
     void detect_reps_failure();
 
-    std::vector<RepsBufferEntry> _reps_buffer;
-    uint32_t _reps_head;
-    uint32_t _reps_valid_count;
-    uint32_t _reps_initialized_count;
-    uint32_t _reps_explore_remaining;
-    uint32_t _reps_current_ev;
+    std::unique_ptr<AuthorRepsLb> _reps_lb;
+    uint32_t _reps_capacity;
+    simtime_picosec _reps_rtt_epoch, _reps_rto_max_rtt;
     uint32_t _reps_selected_ev;
-    bool _reps_freezing;
-    simtime_picosec _reps_freezing_until;
     static std::map<std::pair<uint32_t, uint32_t>, SharedWeightedProfile> _stor_shared_profiles;
     static std::map<std::pair<uint32_t, uint32_t>, SharedWeightedProfile> _netaware_shared_profiles;
     static std::array<uint32_t, 4> _stor_level_weights;
@@ -990,6 +1191,9 @@ public:
     uint32_t drops(){ return _src->_drops;}
     uint64_t ecnNominalCe() const { return _ecn_nominal_ce; }
     uint64_t ecnDetourCe() const { return _ecn_detour_ce; }
+    uint64_t oooReceivedPackets() const { return _ooo_received_packets; }
+    uint64_t oooDuplicatePackets() const { return _ooo_duplicate_packets; }
+    uint64_t oooBitmapOverflows() const { return _ooo_bitmap_overflows; }
     virtual const string& nodename() { return _nodename; }
 
     void set_src(uint32_t s) {_srcaddr = s;}
@@ -1030,6 +1234,9 @@ private:
     uint64_t _rx_rcvd_bytes;
     uint64_t _ecn_nominal_ce;
     uint64_t _ecn_detour_ce;
+    uint64_t _ooo_received_packets;
+    uint64_t _ooo_duplicate_packets;
+    uint64_t _ooo_bitmap_overflows;
     RocePacket::seq_t _highest_seqno;
     struct OooPacketInfo {
         OooPacketInfo() : size(0), path_id(0), mrc_ev(UINT32_MAX) {}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the completed SGLB matrix as a readable Chinese Markdown report."""
+"""Render the completed GLB matrix as a readable Chinese Markdown report."""
 
 import csv
 from pathlib import Path
@@ -52,7 +52,7 @@ def main():
     }
 
     lines = [
-        "# SGLB 同步/异步 GCN、min 与截断机制完整实验报告",
+        "# GLB 同步/异步 GCN、min 与截断机制完整实验报告",
         "",
         "## 结论摘要",
         "",

@@ -305,22 +305,22 @@ def make_steady_rows(seed, flows, completions, mrc_diags):
         row.update({
             "fixed_mrc_sglb_ratio":
                 fct[("fixed_hotspot", "mrc")] /
-                fct[("fixed_hotspot", "sglb")],
+                fct[("fixed_hotspot", "glb")],
             "fixed_rr_sglb_ratio":
                 fct[("fixed_hotspot", "rr")] /
-                fct[("fixed_hotspot", "sglb")],
+                fct[("fixed_hotspot", "glb")],
             "fixed_mrc_rr_ratio":
                 fct[("fixed_hotspot", "mrc")] /
                 fct[("fixed_hotspot", "rr")],
             "slow_mrc_sglb_ratio":
                 fct[("slow_uplink", "mrc")] /
-                fct[("slow_uplink", "sglb")],
+                fct[("slow_uplink", "glb")],
             "slow_mrc_rr_ratio":
                 fct[("slow_uplink", "mrc")] /
                 fct[("slow_uplink", "rr")],
             "ecmp_mrc_sglb_ratio":
                 fct[("ecmp_mixed", "mrc")] /
-                fct[("ecmp_mixed", "sglb")],
+                fct[("ecmp_mixed", "glb")],
             "ecmp_mrc_rr_ratio":
                 fct[("ecmp_mixed", "mrc")] /
                 fct[("ecmp_mixed", "rr")],
@@ -419,7 +419,7 @@ def write_report(summary, paired, flows, out, sample_scale, seed_count=1):
         ),
         "",
         (
-            "默认 SGLB 已锁定为真实 256 B 高优先级 GCN、版本拒旧、源 Leaf×"
+            "默认 GLB 已锁定为真实 256 B 高优先级 GCN、版本拒旧、源 Leaf×"
             "目标 DTOR×64 Spine 预装 profile，本地 1 µs、远端最快 **15 µs**；"
             "每个仿真 cell 还要求 GCN packet、delivery 和 profile-update 计数"
             "均为正。"
@@ -429,14 +429,14 @@ def write_report(summary, paired, flows, out, sample_scale, seed_count=1):
         "",
         (
             "四个面板统一按实际流大小聚合：左上为同一 flow 在固定背景与健康"
-            "网络间的 FCT 恶化；右上只保留 MRC/RR 和 MRC/SGLB；左下是每条"
+            "网络间的 FCT 恶化；右上只保留 MRC/RR 和 MRC/GLB；左下是每条"
             "MRC flow 完成全部 64 EV 的平均 rotation 次数；右下是至少一次"
             "反馈确实控制后续新数据选路的 flow 比例。"
         ),
         "",
         "## 稳态窗口结果",
         "",
-        "| 流类 | flows | MRC 压力恶化 | RR 压力恶化 | SGLB 压力恶化 | MRC/SGLB | RR/SGLB | MRC/RR | MRC actionable | MRC EV 覆盖 | MRC full rotation | hotspot p99 FCT：MRC / RR / SGLB |",
+        "| 流类 | flows | MRC 压力恶化 | RR 压力恶化 | GLB 压力恶化 | MRC/GLB | RR/GLB | MRC/RR | MRC actionable | MRC EV 覆盖 | MRC full rotation | hotspot p99 FCT：MRC / RR / GLB |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for cohort, label in (("short", "短流 6–133 KiB"),
@@ -460,7 +460,7 @@ def write_report(summary, paired, flows, out, sample_scale, seed_count=1):
         "",
         "## 按流大小的控制转折",
         "",
-        "| 流大小 | flows | MRC/RR | MRC/SGLB | nominal rotation | 实际全EV sweep | actionable flow |",
+        "| 流大小 | flows | MRC/RR | MRC/GLB | nominal rotation | 实际全EV sweep | actionable flow |",
         "|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for row in flow_size_plot_rows(paired):
@@ -494,16 +494,16 @@ def write_report(summary, paired, flows, out, sample_scale, seed_count=1):
         "",
         (
             f"短流的 MRC actionable 为 {short['mrc_actionable_fraction']:.1%}，"
-            f"MRC/SGLB={short['fixed_mrc_sglb_ratio_gmean']:.4f}，"
-            f"RR/SGLB={short['fixed_rr_sglb_ratio_gmean']:.4f}。"
+            f"MRC/GLB={short['fixed_mrc_sglb_ratio_gmean']:.4f}，"
+            f"RR/GLB={short['fixed_rr_sglb_ratio_gmean']:.4f}。"
             "这说明新 QP 在反馈返回并用于后续新数据前已经结束；MRC 与 RR 都"
-            "不能利用此前其他 QP 的认识，而已经预热的 SGLB 可以直接避开热点。"
+            "不能利用此前其他 QP 的认识，而已经预热的 GLB 可以直接避开热点。"
         ),
         "",
         (
             f"长流的 MRC/RR={long['fixed_mrc_rr_ratio_gmean']:.4f}，即 MRC "
             f"相对无状态轮转改善 {(1-long['fixed_mrc_rr_ratio_gmean']):.1%}；"
-            f"但 MRC/SGLB 仍为 {long['fixed_mrc_sglb_ratio_gmean']:.4f}。"
+            f"但 MRC/GLB 仍为 {long['fixed_mrc_sglb_ratio_gmean']:.4f}。"
             "因此正确结论不是‘MRC 学习无效’，而是‘反馈闭环有效，但在持续"
             "高压和不断新建 QP 时，不能达到持续 fabric 视角的效果’。"
         ),
@@ -554,17 +554,17 @@ def write_report(summary, paired, flows, out, sample_scale, seed_count=1):
         "## 机制解释边界",
         "",
         "- RR 是 MRC 的无状态版本，端侧 EV 编码与 64-EV 轮转相同；MRC/RR 才用于隔离反馈学习本身。",
-        "- SGLB 与 MRC 不只是状态是否跨 QP 共享不同，因此 MRC/SGLB 只说明实现方案差异，不能全部归因于共享状态。",
+        "- GLB 与 MRC 不只是状态是否跨 QP 共享不同，因此 MRC/GLB 只说明实现方案差异，不能全部归因于共享状态。",
         "- `actionable` 仍采用严格定义：反馈改变状态后，当前 QP 至少还有一次新的原始数据选择；收到普通 ACK 本身不计。",
-        "- 短流持续到达使 SGLB 可以复用既有 fabric profile，而每个 MRC QP 仍从全 GOOD 的 64-EV 状态开始；这正是本实验要暴露的冷启动窗口。",
+        "- 短流持续到达使 GLB 可以复用既有 fabric profile，而每个 MRC QP 仍从全 GOOD 的 64-EV 状态开始；这正是本实验要暴露的冷启动窗口。",
         "- 长流在一个 RTT 后仍有新数据时才能将反馈用于后续选择；其生命周期结果同时包含冷启动和闭环阶段。",
         "",
         "## 数据",
         "",
         "- `steady_paired_flow_metrics.csv.gz`：稳态窗口逐 flow 配对结果。",
         "- `steady_summary.csv`：短/长 cohort 的 FCT、p99、配对比值与 MRC 机制指标。",
-        "- `manifest.json`：拓扑、负载、时间窗口、SGLB 语义与二进制/traffic 指纹。",
-        "- `raw/`：18 个 scheme × condition × seed 日志；SGLB cell 均校验真实 GCN 计数。",
+        "- `manifest.json`：拓扑、负载、时间窗口、GLB 语义与二进制/traffic 指纹。",
+        "- `raw/`：18 个 scheme × condition × seed 日志；GLB cell 均校验真实 GCN 计数。",
     ])
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -588,7 +588,7 @@ def plot_combined(cold_seed_summary, steady_summary, out):
         "figure.facecolor": "white",
         "axes.facecolor": "white",
     })
-    colors = {"MRC": "#276FBF", "RR": "#6B7280", "SGLB": "#D97706"}
+    colors = {"MRC": "#276FBF", "RR": "#6B7280", "GLB": "#D97706"}
     figure, axes = plt.subplots(3, 2, figsize=(13.4, 12.6))
     positions = list(range(len(cold.START_ANCHORS_US)))
     labels = [f"{value:g}" for value in cold.START_ANCHORS_US]
@@ -599,7 +599,7 @@ def plot_combined(cold_seed_summary, steady_summary, out):
         for label, metric in (
                 ("MRC", "mrc_degradation_gmean"),
                 ("RR", "rr_degradation_gmean"),
-                ("SGLB", "sglb_degradation_gmean")):
+                ("GLB", "sglb_degradation_gmean")):
             series = cold._seed_series(cold_seed_summary, predicate, metric)
             medians, lows, highs = [], [], []
             for start in cold.START_ANCHORS_US:
@@ -629,8 +629,8 @@ def plot_combined(cold_seed_summary, steady_summary, out):
                    "3.3 MiB", "6.5 MiB")
     axis = axes[1, 0]
     for label, metric, color in (
-            ("MRC / SGLB", "fixed_mrc_sglb_ratio_gmean", colors["MRC"]),
-            ("RR / SGLB", "fixed_rr_sglb_ratio_gmean", colors["RR"]),
+            ("MRC / GLB", "fixed_mrc_sglb_ratio_gmean", colors["MRC"]),
+            ("RR / GLB", "fixed_rr_sglb_ratio_gmean", colors["RR"]),
             ("MRC / RR", "fixed_mrc_rr_ratio_gmean", "#7C3AED")):
         values = []
         for size in cold.FLOW_SIZES:
@@ -683,7 +683,7 @@ def plot_combined(cold_seed_summary, steady_summary, out):
     for offset, label, metric in (
             (-width, "MRC", "mrc_degradation_gmean"),
             (0, "RR", "rr_degradation_gmean"),
-            (width, "SGLB", "sglb_degradation_gmean")):
+            (width, "GLB", "sglb_degradation_gmean")):
         axis.bar([value + offset for value in x],
                  [by_cohort[item][metric] for item in cohorts], width,
                  label=label, color=colors[label])
@@ -695,8 +695,8 @@ def plot_combined(cold_seed_summary, steady_summary, out):
 
     axis = axes[2, 1]
     for offset, label, metric, color in (
-            (-width, "MRC / SGLB", "fixed_mrc_sglb_ratio_gmean", colors["MRC"]),
-            (0, "RR / SGLB", "fixed_rr_sglb_ratio_gmean", colors["RR"]),
+            (-width, "MRC / GLB", "fixed_mrc_sglb_ratio_gmean", colors["MRC"]),
+            (0, "RR / GLB", "fixed_rr_sglb_ratio_gmean", colors["RR"]),
             (width, "MRC / RR", "fixed_mrc_rr_ratio_gmean", "#7C3AED")):
         axis.bar([value + offset for value in x],
                  [by_cohort[item][metric] for item in cohorts], width,
@@ -714,7 +714,7 @@ def plot_combined(cold_seed_summary, steady_summary, out):
         0.5, 0.005,
         "Top/middle: discrete-start workload. Bottom: continuous 70% mixed foreground "
         "+ 16×390 Gbit/s fixed paths; steady cohort starts at 250–950 µs. "
-        "SGLB uses real GCN, 15 µs remote cadence.",
+        "GLB uses real GCN, 15 µs remote cadence.",
         ha="center", va="bottom", fontsize=8.5, color="#4B5563")
     figure.tight_layout(rect=(0, 0.025, 1, 0.965))
     out = Path(out)
@@ -920,7 +920,7 @@ def write_lifecycle_report(
         "rotation_boundary": "256 KiB rotation 边界仍可能无后续控制",
         "actionable_rises_with_lifetime": "可执行反馈比例随生命周期增加",
         "long_mrc_improves_over_rr": "长流 MRC 相对 RR 改善",
-        "mrc_sglb_gap_narrows": "MRC 与 SGLB 差距随流长缩小",
+        "mrc_sglb_gap_narrows": "MRC 与 GLB 差距随流长缩小",
     }
     lines = [
         "# MRC 生命周期、冷 QP 与独立学习实验",
@@ -931,10 +931,10 @@ def write_lifecycle_report(
         f"固定热点下长流 MRC/RR={long_rr:.3f}，短流={short_rr:.3f}。",
         f"- 控制延迟被直接观测。首次有效反馈最早 {minimum_feedback:.3f} µs，"
         "256 KiB 虽完成一轮 64-EV rotation，但反馈后新 DATA 仍为 0。",
-        f"- **本次固定热点下，MRC 不会自动收敛到 SGLB。** "
-        f"MRC/SGLB 从短流 {short_sglb:.3f} "
+        f"- **本次固定热点下，MRC 不会自动收敛到 GLB。** "
+        f"MRC/GLB 从短流 {short_sglb:.3f} "
         f"扩大到长流 {long_sglb:.3f}；持续坏路径下 skip-token 只跳过下一次机会，"
-        "会反复探索，而 SGLB 持续使用 fabric 视图。",
+        "会反复探索，而 GLB 持续使用 fabric 视图。",
         f"- 6 项可证伪判据中支持 {supported}/6 项。"
         f"结果来自 {seed_count} 个配对 seed；机制计数逐 flow 验证，"
         "不把单一路径哈希当作结论。",
@@ -949,7 +949,7 @@ def write_lifecycle_report(
         "固定热点与半速链路产生了清晰的长流 MRC/RR 改善；显式 ECMP 大流场景"
         f"的 MRC/RR 接近 1，说明这 {seed_count} 个 seed 的逐流哈希背景没有让反馈方案拉开差距，"
         "不能把这一场景解释成额外正证据。",
-        "半速链路中 MRC/SGLB 从 33 KiB 的 1.391 缩小到 1.3 MiB 的 1.061，"
+        "半速链路中 MRC/GLB 从 33 KiB 的 1.391 缩小到 1.3 MiB 的 1.061，"
         "但到 6.5 MiB 又扩大到 1.412；只能说过渡区间接近，"
         "不能说流越长就必然收敛。",
         "",
@@ -973,8 +973,8 @@ def write_lifecycle_report(
         "所有比值先在相同 seed、相同 flow ID 内配对，再取几何均值。"
         "FCT 平均值和 p99 分开报告，p99 不是最大值。",
         "",
-        "| 流大小 | 固定热点平均 FCT：MRC / RR / SGLB (µs) | "
-        "固定热点 p99 FCT：MRC / RR / SGLB (µs) |",
+        "| 流大小 | 固定热点平均 FCT：MRC / RR / GLB (µs) | "
+        "固定热点 p99 FCT：MRC / RR / GLB (µs) |",
         "|---:|---:|---:|",
     ])
     for row in size_rows:
@@ -988,7 +988,7 @@ def write_lifecycle_report(
             f"{row['fixed_hotspot_sglb_fct_us_p99']:.2f} |")
     lines.extend([
         "",
-        "| 流大小 | flows | 固定热点 MRC/RR | 固定热点 MRC/SGLB | "
+        "| 流大小 | flows | 固定热点 MRC/RR | 固定热点 MRC/GLB | "
         "ECMP 大流 MRC/RR | 半速链路 MRC/RR | nominal rotation | "
         "actual sweep | EV覆盖 | actionable |",
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -1008,7 +1008,7 @@ def write_lifecycle_report(
         "",
         "## 跨 seed 一致性",
         "",
-        "| seed | 短流 MRC/RR | 长流 MRC/RR | 短流 MRC/SGLB | 长流 MRC/SGLB |",
+        "| seed | 短流 MRC/RR | 长流 MRC/RR | 短流 MRC/GLB | 长流 MRC/GLB |",
         "|---:|---:|---:|---:|---:|",
     ])
     for seed, seed_short_rr, seed_long_rr, seed_short_sglb, seed_long_sglb in seed_rows:
@@ -1022,7 +1022,7 @@ def write_lifecycle_report(
         "- 每个 MRC QP 独立从 64 个 GOOD EV 开始，不继承其他 QP 已经学到的拥塞状态。",
         "- 新 QP 必须先发送 DATA，再等待拥塞 ACK/TRIM 返回；只有反馈之后仍有新的原始 DATA 选择时，当前 flow 才能受益，因此控制至少跨越 1 RTT。",
         "- 4 KiB MTU 下 64 个 nominal slot 等于 256 KiB。nominal rotation 只表示游标机会数；actual sweep 才表示真实覆盖全部 EV，两者不可混称。",
-        "- SGLB 使用已预热的交换机侧 dToR profile，因此短流比较反映完整方案差异；它不是只改变‘是否跨 QP 共享’的纯消融。",
+        "- GLB 使用已预热的交换机侧 dToR profile，因此短流比较反映完整方案差异；它不是只改变‘是否跨 QP 共享’的纯消融。",
         "- 固定热点用于清晰机制证明；显式 ECMP 大流用于构造长期逐流哈希不均衡；半速上行用于检验结论是否依赖合成背景源。",
         "- ‘短流类似 RR’使用 ±10% 的描述性实用等价带；它不是统计等价检验。"
         f"短流总体 MRC 相对 RR 变化 {(short_rr - 1) * 100:+.1f}%，"
@@ -1037,7 +1037,7 @@ def write_lifecycle_report(
         "流级样本量很大，但只有三个独立 traffic/path seeds，"
         "因此不把逐流样本数误当成大量独立实验重复。",
         "- ECMP 大流场景结果接近 1，只能作为负结果保留，不能支持 MRC 长流优势。",
-        "- MRC/SGLB 是完整方案比较，不是仅改变状态共享的一因素消融。",
+        "- MRC/GLB 是完整方案比较，不是仅改变状态共享的一因素消融。",
         "- 固定 390 Gbit/s 热点是放大反馈作用的机制场景，不代表所有生产负载强度。",
         "",
         "## 建议与后续问题",
@@ -1047,7 +1047,7 @@ def write_lifecycle_report(
         "- 若要改善短流，应引入跨 QP/ToR-pair 状态共享或网络侧预热信息；单纯增加"
         "当前 QP 的 rotation 强度无法绕过至少 1 RTT 的因果延迟。",
         "- 若要处理长期坏路径，需比较累积惩罚或多次 skip 的策略。当前 skip-token"
-        "每次只跳过一个 opportunity；它是长流仍显著落后 SGLB 的候选解释，"
+        "每次只跳过一个 opportunity；它是长流仍显著落后 GLB 的候选解释，"
         "但本实验没有单独消融该机制，不能把相关性写成已证实原因。",
         "- 进一步问题：共享 MRC 状态能否在不引入错误继承的前提下缩短短流探索窗口，"
         "以及更强的 ECMP 大流哈希偏斜是否会出现与固定热点一致的转折。",
@@ -1056,7 +1056,7 @@ def write_lifecycle_report(
         "",
         "- 256 hosts，4 Leaf，64 Spines，64 paths，400 Gbit/s，4 KiB MTU。",
         "- MRC：64 active EV、identity mapping、skip token、故障恢复关闭。",
-        "- SGLB：real 256 B high-priority GCN、dToR profile、15 µs remote cadence、exact-min24、shuffled RR。",
+        "- GLB：real 256 B high-priority GCN、dToR profile、15 µs remote cadence、exact-min24、shuffled RR。",
         "- WebSearch-like 前景：短流 offered load 10%，长流 56%，过渡探针约 4.3%；"
         "Poisson 到达覆盖 50–1150 µs，只统计 250–950 µs 启动的稳态 flow。",
         "- 固定热点：16/64 paths 持续承载 390 Gbit/s 双向背景；"
@@ -1098,7 +1098,7 @@ def plot_lifecycle_robustness(paired, out):
     figure, axes = plt.subplots(1, 2, figsize=(13.2, 4.8))
     for axis, ratio_index, title in (
             (axes[0], 1, "MRC / RR across imbalance sources"),
-            (axes[1], 2, "MRC / SGLB across imbalance sources")):
+            (axes[1], 2, "MRC / GLB across imbalance sources")):
         for label, mrc_rr, mrc_sglb, color in conditions:
             field = (mrc_rr, mrc_sglb)[ratio_index - 1]
             axis.plot(positions, [row[field] for row in rows], marker="o",
@@ -1144,7 +1144,7 @@ def plot_flow_size_focus(paired, out):
         "figure.facecolor": "white",
         "axes.facecolor": "white",
     })
-    colors = {"MRC": "#276FBF", "RR": "#6B7280", "SGLB": "#D97706"}
+    colors = {"MRC": "#276FBF", "RR": "#6B7280", "GLB": "#D97706"}
     figure, axes = plt.subplots(2, 2, figsize=(13.2, 8.8))
 
     axis = axes[0, 0]
@@ -1153,8 +1153,8 @@ def plot_flow_size_focus(paired, out):
              colors["MRC"], "o", "-"),
             ("RR", "fixed_hotspot_rr_fct_us_mean",
              colors["RR"], "s", "--"),
-            ("SGLB", "fixed_hotspot_sglb_fct_us_mean",
-             colors["SGLB"], "^", "-.")):
+            ("GLB", "fixed_hotspot_sglb_fct_us_mean",
+             colors["GLB"], "^", "-.")):
         axis.plot(positions, [row[field] for row in rows], label=label,
                   color=color, marker=marker, linestyle=linestyle,
                   linewidth=2, markersize=6)
@@ -1166,7 +1166,7 @@ def plot_flow_size_focus(paired, out):
     axis = axes[0, 1]
     for label, field, color, marker, linestyle in (
             ("MRC / RR", "mrc_rr_ratio_gmean", "#7C3AED", "s", "--"),
-            ("MRC / SGLB", "mrc_sglb_ratio_gmean", colors["MRC"], "o", "-")):
+            ("MRC / GLB", "mrc_sglb_ratio_gmean", colors["MRC"], "o", "-")):
         axis.plot(positions, [row[field] for row in rows], label=label,
                   color=color, marker=marker, linestyle=linestyle,
                   linewidth=2, markersize=6)
@@ -1215,7 +1215,7 @@ def plot_flow_size_focus(paired, out):
     figure.text(
         0.5, 0.008,
         "256 hosts, 64 spines; 16 paths carry 390 Gbit/s fixed background. "
-        "Flows start in the 250–950 µs steady window; SGLB uses real GCN at 15 µs.",
+        "Flows start in the 250–950 µs steady window; GLB uses real GCN at 15 µs.",
         ha="center", fontsize=8.8, color="#4B5563")
     figure.tight_layout(rect=(0, 0.035, 1, 0.96))
     out = Path(out)
@@ -1249,9 +1249,9 @@ def _read_numeric_csv(path):
 
 
 def _paper_diag(text):
-    match = re.search(r"^PaperSglbDiag (.*)$", text, re.MULTILINE)
+    match = re.search(r"^PaperGlbDiag (.*)$", text, re.MULTILINE)
     if not match:
-        raise ValueError("missing PaperSglbDiag")
+        raise ValueError("missing PaperGlbDiag")
     fields = dict(token.split("=", 1) for token in match.group(1).split())
     return {
         name: int(fields[name])
@@ -1382,7 +1382,7 @@ def main(argv=None):
 
     sglb_diags = {
         f"{seed}/{condition}": _paper_diag(
-            cells[(seed, condition, "sglb")]["text"])
+            cells[(seed, condition, "glb")]["text"])
         for seed in seeds for condition in CONDITIONS
     }
     manifest = {
@@ -1406,8 +1406,8 @@ def main(argv=None):
         "hotspot_rate_gbps": cold.HOTSPOT_RATE_GBPS,
         "mrc_active_evs": 64,
         "mrc_policy": "skip_token",
-        "sglb": {
-            "scheme": "sglb",
+        "glb": {
+            "scheme": "glb",
             "profile": "real_gcn_raw_linear",
             "local_update_us": 1,
             "remote_gcn_min_interval_us": 15,

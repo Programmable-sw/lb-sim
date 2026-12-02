@@ -102,7 +102,7 @@ def test_normalization_uses_named_and_best_baseline():
         "ops": 130,
         "reps": 100,
         "mrc": 90,
-        "sglb": 80,
+        "glb": 80,
         "ar": 85,
         "drill": 95,
         "avail": 88,
@@ -121,7 +121,7 @@ def test_normalization_uses_named_and_best_baseline():
     assert math.isclose(n_mrc["ratio_to_best_endpoint"], 76 / 90)
     assert math.isclose(n_mrc["ratio_to_best_network"], 76 / 80)
     assert math.isclose(n_mrc["ratio_to_best_baseline"], 76 / 80)
-    assert n_mrc["best_baseline_scheme"] == "sglb"
+    assert n_mrc["best_baseline_scheme"] == "glb"
 
 
 def test_matrix_validation_requires_three_seeds_and_every_scheme():

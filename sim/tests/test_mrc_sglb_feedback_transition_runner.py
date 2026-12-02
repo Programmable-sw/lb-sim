@@ -123,7 +123,7 @@ def test_strict_pairing_computes_both_ratios_and_phase_fraction():
             1: {"flow_id": 1, "src": 1, "dst": 2, "finish_us": 108.0},
             2: {"flow_id": 2, "src": 3, "dst": 4, "finish_us": 109.0},
         },
-        "sglb": {
+        "glb": {
             1: {"flow_id": 1, "src": 1, "dst": 2, "finish_us": 104.0},
             2: {"flow_id": 2, "src": 3, "dst": 4, "finish_us": 105.0},
         },

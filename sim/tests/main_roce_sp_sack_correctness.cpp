@@ -206,6 +206,8 @@ static string reason_name(RoceNack::nack_reason_t reason) {
         return "TRIM";
     case RoceNack::OOO:
         return "OOO";
+    case RoceNack::OVERFLOW:
+        return "OVERFLOW";
     }
     return "UNKNOWN";
 }
@@ -278,11 +280,12 @@ static void advance_to_nonzero_time(EventList& eventlist) {
 
 static void setup_transport() {
     Packet::set_packet_size(kMss);
-    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_LEGACY);
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_GBN);
     RoceSrc::setReceiveMode(RoceSrc::RX_SP_RETX_QUEUE);
     RoceSrc::setSackBitmapBits(64);
     RoceSrc::setNackInterval(timeFromUs((uint32_t)4));
     RoceSrc::setLoadBalancing(RoceSrc::LB_ECMP);
+    RoceSrc::setPacketSprayingReceiver(false);
     RoceSrc::setCongestionControl(RoceSrc::CC_NONE);
     RoceSrc::_global_rto_count = 0;
 }
@@ -430,6 +433,238 @@ static void run_ooo_reorder() {
            "SP should not use GBN rewind during harmless OOO reorder");
     expect(src._ooo_nacks_received == 0,
            "OOO NACK counter should remain zero for harmless OOO reorder");
+}
+
+static void run_mprdma_bitmap() {
+    EventList eventlist;
+    setup_transport();
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_SACK);
+    RoceSrc::setLoadBalancing(RoceSrc::LB_MPRDMA);
+    RoceSrc::setPacketSprayingReceiver(true);
+    RoceSrc::setSackBitmapBits(64);
+    RoceSrc::setOooWindowPkts(32);
+    advance_to_nonzero_time(eventlist);
+
+    DataCaptureSink data;
+    route_t routeout;
+    routeout.push_back(&data);
+    RoceSrc src(NULL, NULL, eventlist, speedFromMbps((uint64_t)100000));
+    src.set_src(1);
+    src.set_dst(kDst);
+    src.set_flowsize(70 * kMss);
+    src._flow_started = true;
+    src._highest_sent = 70 * kMss;
+    src._state_send = RoceSrc::PAUSED;
+    for (uint32_t packet = 1; packet <= 70; packet++)
+        src.bounded_note_new_send((packet - 1) * kMss + 1);
+    ControlCaptureSink control(&src);
+    route_t routeback;
+    routeback.push_back(&control);
+    RoceSink sink;
+    sink.set_src(1);
+    src.connect(&routeout, &routeback, sink, TRIGGER_START);
+    PacketFlow flow(NULL);
+
+    deliver(sink, flow, 1);
+    deliver(sink, flow, 34);
+    expect(control.records.size() == 2 && control.nack_count() == 0,
+           "MP-RDMA must ACK in-bitmap OOO without an OOO NACK");
+    deliver(sink, flow, 66);
+    expect(control.nack_count() == 1 &&
+           control.last_nack()->reason == RoceNack::OVERFLOW,
+           "MP-RDMA bitmap overflow must issue an overflow NACK");
+    expect(src._rtx_queue._seqs.size() == 1 &&
+           src._rtx_queue._seqs.count(65 * kMss + 1) == 1,
+           "MP-RDMA bitmap overflow must retransmit only the rejected PSN");
+    expect(sink.oooReceivedPackets() == 1 &&
+           sink.oooBitmapOverflows() == 1,
+           "MP-RDMA diagnostics must separate accepted OOO from bitmap overflow");
+}
+
+static void run_other_packet_lb_bitmap(RoceSrc::lb_mode_t mode,
+                                       const char* scheme) {
+    EventList eventlist;
+    setup_transport();
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_SACK);
+    RoceSrc::setLoadBalancing(mode);
+    RoceSrc::setPacketSprayingReceiver(true);
+    RoceSrc::setSackBitmapBits(64);
+    advance_to_nonzero_time(eventlist);
+
+    DataCaptureSink data;
+    route_t routeout;
+    routeout.push_back(&data);
+    RoceSrc src(NULL, NULL, eventlist, speedFromMbps((uint64_t)100000));
+    src.set_src(1);
+    src.set_dst(kDst);
+    src.set_flowsize(70 * kMss);
+    src._flow_started = true;
+    src._highest_sent = 70 * kMss;
+    src._state_send = RoceSrc::PAUSED;
+    for (uint32_t packet = 1; packet <= 70; packet++)
+        src.bounded_note_new_send((packet - 1) * kMss + 1);
+    ControlCaptureSink control(&src);
+    route_t routeback;
+    routeback.push_back(&control);
+    RoceSink sink;
+    sink.set_src(1);
+    src.connect(&routeout, &routeback, sink, TRIGGER_START);
+    PacketFlow flow(NULL);
+
+    deliver(sink, flow, 1);
+    deliver(sink, flow, 66);
+    expect(control.nack_count() == 1 &&
+           control.last_nack()->reason == RoceNack::OVERFLOW,
+           "packet LB bitmap overflow must issue an overflow NACK");
+    expect(src._rtx_queue._seqs.size() == 1 &&
+           src._rtx_queue._seqs.count(65 * kMss + 1) == 1,
+           "packet LB bitmap overflow must queue only the rejected PSN");
+    (void)scheme;
+}
+
+static void run_packet_lb_in_window_ooo_has_no_timer(
+        RoceSrc::lb_mode_t mode, const char* scheme) {
+    EventList eventlist;
+    setup_transport();
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_SACK);
+    RoceSrc::setLoadBalancing(mode);
+    RoceSrc::setPacketSprayingReceiver(true);
+    RoceSrc::setOooTolerance(timeFromUs((uint32_t)1));
+    advance_to_nonzero_time(eventlist);
+
+    DataCaptureSink data;
+    route_t routeout;
+    routeout.push_back(&data);
+    RoceSrc src(NULL, NULL, eventlist, speedFromMbps((uint64_t)100000));
+    prepare_src(src);
+    for (uint32_t packet = 1; packet <= 5; packet++)
+        src.bounded_note_new_send((packet - 1) * kMss + 1);
+    ControlCaptureSink control(&src);
+    route_t routeback;
+    routeback.push_back(&control);
+    RoceSink sink;
+    sink.set_src(1);
+    src.connect(&routeout, &routeback, sink, TRIGGER_START);
+    PacketFlow flow(NULL);
+
+    deliver(sink, flow, 1);
+    deliver(sink, flow, 3);
+    expect(control.records.size() == 2 && control.nack_count() == 0,
+           "packet LB must ACK in-window OOO immediately");
+    expect(!sink._ooo_nack_event_pending,
+           "packet LB must not arm OOO-NACK timer for in-window reordering");
+    sink.ooo_nack_timer_hook();
+    expect(control.nack_count() == 0 && src._rtx_queue.empty(),
+           "packet LB must not convert in-window reordering into recovery");
+    (void)scheme;
+}
+
+static void run_receive_mode_window_contract() {
+    EventList eventlist;
+    setup_transport();
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_SACK);
+    RoceSrc::setLoadBalancing(RoceSrc::LB_ECMP);
+    RoceSrc::setSackBitmapBits(64);
+    advance_to_nonzero_time(eventlist);
+
+    for (uint32_t mode = 0; mode < 2; mode++) {
+        RoceSrc::setReceiveMode(mode == 0 ? RoceSrc::RX_SP_RETX_QUEUE :
+                                          RoceSrc::RX_TRACKED_64);
+        DataCaptureSink data;
+        route_t routeout;
+        routeout.push_back(&data);
+        RoceSrc src(NULL, NULL, eventlist, speedFromMbps((uint64_t)100000));
+        src.set_src(1);
+        src.set_dst(kDst);
+        src.set_flowsize(70 * kMss);
+        src._flow_started = true;
+        src._highest_sent = 70 * kMss;
+        src._state_send = RoceSrc::PAUSED;
+        ControlCaptureSink control(&src);
+        route_t routeback;
+        routeback.push_back(&control);
+        RoceSink sink;
+        sink.set_src(1);
+        src.connect(&routeout, &routeback, sink, TRIGGER_START);
+        PacketFlow flow(NULL);
+
+        deliver(sink, flow, 1);
+        deliver(sink, flow, 66);
+        if (mode == 0) {
+            expect(sink.oooBitmapOverflows() == 1 && sink._ooo_packets.empty(),
+                   "SP must enforce its hard 64-PSN receive window");
+        } else {
+            expect(sink.oooBitmapOverflows() == 0 &&
+                   sink._ooo_packets.count(65 * kMss + 1) == 1,
+                   "tracked-64 must retain packets beyond the movable SACK block");
+        }
+    }
+}
+
+static void run_mprdma_ooo_ack_refreshes_rto() {
+    EventList eventlist;
+    setup_transport();
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_SACK);
+    RoceSrc::setLoadBalancing(RoceSrc::LB_MPRDMA);
+    RoceSrc::setPacketSprayingReceiver(true);
+    RoceSrc::setMinRTO(70);
+    advance_to_nonzero_time(eventlist);
+
+    DataCaptureSink data;
+    route_t routeout;
+    routeout.push_back(&data);
+    RoceSrc src(NULL, NULL, eventlist, speedFromMbps((uint64_t)100000));
+    prepare_src(src);
+    for (uint32_t packet = 1; packet <= 5; packet++)
+        src.bounded_note_new_send((packet - 1) * kMss + 1);
+
+    src._rtx_timeout = EventList::now() + timeFromUs((uint32_t)1);
+    simtime_picosec stale_timeout = src._rtx_timeout;
+    route_t routeback;
+    RoceAck* ack = RoceAck::newpkt(src._flow, routeback, 0, kDst);
+    ack->set_delivered_psn(2 * kMss + 1);
+    src.processAck(*ack);
+    ack->free();
+
+    expect(src._rtx_timeout > stale_timeout,
+           "A newly delivered MP-RDMA OOO ACK must refresh the response timeout");
+}
+
+static void run_reps_reorder() {
+    EventList eventlist;
+    setup_transport();
+    RoceSrc::setLoadBalancing(RoceSrc::LB_REPS);
+    RoceSrc::setOooTolerance(timeFromUs((uint32_t)100));
+    advance_to_nonzero_time(eventlist);
+
+    DataCaptureSink data;
+    route_t routeout;
+    routeout.push_back(&data);
+    RoceSrc src(NULL, NULL, eventlist, speedFromMbps((uint64_t)100000));
+    prepare_src(src);
+    ControlCaptureSink control(&src);
+    route_t routeback;
+    routeback.push_back(&control);
+    RoceSink sink;
+    sink.set_src(1);
+    src.connect(&routeout, &routeback, sink, TRIGGER_START);
+    PacketFlow flow(NULL);
+
+    deliver(sink, flow, 1, false, 7);
+    deliver(sink, flow, 3, false, 9);
+    expect(control.records.size() == 2 && control.nack_count() == 0,
+           "REPS must ACK an in-window OOO packet without an immediate NACK");
+    expect(!control.records.back().is_nack &&
+           control.records.back().ackno == kMss,
+           "REPS OOO ACK must retain the cumulative acknowledgement");
+    deliver(sink, flow, 2, false, 8);
+    expect(sink._cumulative_ack == 3 * kMss && sink._ooo_packets.empty(),
+           "REPS must retain OOO data until the gap closes");
+    expect(control.nack_count() == 0,
+           "REPS harmless reordering must not generate loss recovery");
+    expect(sink.oooReceivedPackets() == 1 &&
+           sink.oooDuplicatePackets() == 0,
+           "REPS diagnostics must count accepted OOO packets");
 }
 
 static void run_duplicate_ack_classification() {
@@ -762,7 +997,10 @@ int main(int argc, char** argv) {
     if (argc != 2) {
         cerr << "usage: " << argv[0]
              << " duplicate|ooo|loss|trim|trim_tail|trim_tail_legacy|trim_stale|"
-             << "trim_already_sacked|trim_unaligned|mrc_ev" << endl;
+             << "trim_already_sacked|trim_unaligned|mrc_ev|mprdma_bitmap|"
+             << "mprdma_ooo_ack_rto|reps_bitmap|mrc_bitmap|sglb_packet_bitmap|"
+             << "reps_ooo_no_timer|mrc_ooo_no_timer|sglb_packet_ooo_no_timer|"
+             << "receive_mode_window|reps_reorder" << endl;
         return 2;
     }
 
@@ -787,6 +1025,27 @@ int main(int argc, char** argv) {
         run_trim_unaligned();
     else if (scenario == "mrc_ev")
         run_mrc_ev_feedback();
+    else if (scenario == "mprdma_bitmap")
+        run_mprdma_bitmap();
+    else if (scenario == "mprdma_ooo_ack_rto")
+        run_mprdma_ooo_ack_refreshes_rto();
+    else if (scenario == "reps_bitmap")
+        run_other_packet_lb_bitmap(RoceSrc::LB_REPS, "reps");
+    else if (scenario == "mrc_bitmap")
+        run_other_packet_lb_bitmap(RoceSrc::LB_MRC, "mrc");
+    else if (scenario == "sglb_packet_bitmap")
+        run_other_packet_lb_bitmap(RoceSrc::LB_ECMP, "sglb_packet");
+    else if (scenario == "reps_ooo_no_timer")
+        run_packet_lb_in_window_ooo_has_no_timer(RoceSrc::LB_REPS, "reps");
+    else if (scenario == "mrc_ooo_no_timer")
+        run_packet_lb_in_window_ooo_has_no_timer(RoceSrc::LB_MRC, "mrc");
+    else if (scenario == "sglb_packet_ooo_no_timer")
+        run_packet_lb_in_window_ooo_has_no_timer(RoceSrc::LB_ECMP,
+                                                 "sglb_packet");
+    else if (scenario == "receive_mode_window")
+        run_receive_mode_window_contract();
+    else if (scenario == "reps_reorder")
+        run_reps_reorder();
     else {
         cerr << "unknown scenario " << scenario << endl;
         return 2;

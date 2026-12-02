@@ -6,16 +6,19 @@
 #include "callback_pipe.h"
 #include "../shared_buffer.h"
 #include "../broadcom_mmu.h"
+#include "../conga_model.h"
 #include "rocepacket.h"
 #include <set>
 #include <map>
 #include <unordered_map>
 #include <vector>
 #include <limits>
+#include <deque>
 
 class FatTreeTopology;
 class SglbGcnTimer;
 class SglbRealGcnTimer;
+class PaperSglbTimer;
 class NetawareExportTimer;
 class SglbGcnPacket;
 struct SglbGcnRecord;
@@ -95,10 +98,13 @@ public:
 
 class FatTreeSwitch : public Switch, public SharedBufferSwitch {
 public:
+    void prepareConflictFib(std::ostream& out);
     static uint64_t _shared_buffer_bytes;
     static double _shared_ingress_alpha;
     static double _shared_egress_alpha;
+    static uint64_t _shared_trim_threshold_bytes;
     static uint64_t _shared_headroom_bytes;
+    static uint64_t _shared_xon_gap_bytes;
     static uint64_t _shared_buffer_overflows_total;
     static uint64_t _shared_buffer_peak_bytes;
     void shared_register_ingress(const void* queue);
@@ -112,9 +118,18 @@ public:
     uint64_t shared_pause_threshold(uint32_t pg) const;
     bool shared_should_mark_ecn(const void* egress, uint32_t queue,
                                 uint64_t kmin, uint64_t kmax,
-                                double sample01) const;
+                                double pmax, double sample01) const;
     uint64_t shared_buffer_used() const;
     uint64_t shared_buffer_overflows() const { return _shared_buffer_overflows; }
+    void configure_shared_physical_ports(uint32_t ingress, uint32_t egress);
+    uint32_t shared_ingress_port_count() const;
+    uint32_t shared_egress_port_count() const;
+    uint64_t shared_reserved_bytes() const;
+    uint64_t shared_aggregate_headroom_bytes() const;
+    uint64_t shared_ingress_pool_limit_bytes() const;
+    uint64_t shared_egress_pool_limit_bytes() const;
+    uint64_t shared_empty_xoff_bytes(uint32_t pg = 3) const;
+    uint64_t shared_xon_gap_bytes() const;
     enum switch_type {
         NONE = 0, TOR = 1, AGG = 2, CORE = 3
     };
@@ -153,6 +168,7 @@ public:
     };
 
     FatTreeSwitch(EventList& eventlist, string s, switch_type t, uint32_t id,simtime_picosec switch_delay, FatTreeTopology* ft);
+    virtual ~FatTreeSwitch();
   
     virtual void receivePacket(Packet& pkt);
     virtual Route* getNextHop(Packet& pkt, BaseQueue* ingress_port);
@@ -174,12 +190,13 @@ public:
         double remote_utilization;
         double remote_busyness;
         simtime_picosec received_at;
+        simtime_picosec generated_at;
         bool valid;
 
         PaperSglbRemoteState()
             : level(0), version(0), link_up(true), remote_queue(0.0),
               remote_utilization(0.0), remote_busyness(0.0),
-              received_at(0), valid(false) {}
+              received_at(0), generated_at(0), valid(false) {}
     };
 
     struct PaperSglbFactors {
@@ -232,6 +249,9 @@ public:
     static bool paper_sglb_emit_due(
         bool has_sent, simtime_picosec last_sent, simtime_picosec now,
         simtime_picosec interval);
+    static bool paper_sglb_reuse_flowlet(
+        simtime_picosec last_packet, simtime_picosec now,
+        simtime_picosec flowlet_gap);
 
     static double paper_sglb_noisy_or(double local, double remote);
     static double paper_sglb_queue_pressure(double queue_fraction);
@@ -243,11 +263,21 @@ public:
     static bool paper_sglb_accept_gcn(
         PaperSglbRemoteState& state, bool link_up, double remote_queue,
         double remote_utilization, double remote_busyness, uint8_t level,
-        uint64_t version, simtime_picosec received_at);
+        uint64_t version, simtime_picosec received_at,
+        simtime_picosec generated_at = UINT64_MAX);
+    static bool paper_sglb_remote_fresh(const PaperSglbRemoteState& state,
+                                        simtime_picosec now);
     static void initialize_paper_sglb(FatTreeTopology* topology,
                                       simtime_picosec propagation_delay);
     void receive_paper_sglb_gcn(SglbGcnPacket& packet);
-    uint32_t paper_sglb_route(vector<FibEntry*>* ecmp_set, Packet& pkt);
+    double paper_sglb_remote_utilization(BaseQueue* queue);
+    uint64_t paper_sglb_data_queued(BaseQueue* queue) const;
+    // Raw diagnostic snapshot. Freshness is checked separately, retaining the
+    // version/time watermark after expiry for rejection of delayed messages.
+    bool paper_sglb_remote_state(uint32_t spine, uint32_t destination,
+                                  PaperSglbRemoteState& state) const;
+    uint32_t paper_sglb_route(vector<FibEntry*>* ecmp_set, Packet& pkt, bool observe_only=false);
+    uint32_t experimentHashSalt() const {return _hash_salt;}
 
     enum PaperSglbSelectionMode {
         PAPER_SGLB_BEST_LEVEL = 0,
@@ -817,10 +847,13 @@ public:
     static uint16_t _ar_sticky;
     static simtime_picosec _sticky_delta;
     static double _ecn_threshold_fraction;
+    static CongaConfig _conga_config;
+    void account_conga_egress(BaseQueue* egress, uint32_t wire_bytes);
     // Optional absolute ECN thresholds for lossless_input_ecn queues.
     // Zero keeps the historical 20%/80% defaults.
     static uint64_t _lossless_ecn_kmin_bytes;
     static uint64_t _lossless_ecn_kmax_bytes;
+    static double _lossless_ecn_pmax;
     static double _speculative_threshold_fraction;
     static double _sglb_downstream_weight;
     static double _sglb_queue_weight;
@@ -842,6 +875,7 @@ public:
     static simtime_picosec _paper_sglb_sample_interval;
     static simtime_picosec _paper_sglb_gcn_interval;
     static simtime_picosec _paper_sglb_gcn_delay;
+    static simtime_picosec _paper_sglb_remote_lease;
     static double _paper_sglb_weight_local_queue;
     static double _paper_sglb_weight_local_util;
     static double _paper_sglb_weight_remote_queue;
@@ -857,12 +891,14 @@ public:
     static uint64_t _paper_sglb_diag_route_calls;
     static uint64_t _paper_sglb_diag_candidate_sum;
     static uint64_t _paper_sglb_diag_remote_missing;
+    static uint64_t _paper_sglb_diag_remote_expired;
     static uint64_t _paper_sglb_diag_gcn_updates;
     static uint64_t _paper_sglb_diag_gcn_deliveries;
     static uint64_t _paper_sglb_diag_gcn_packets;
     static uint64_t _paper_sglb_diag_gcn_bytes;
     static uint64_t _paper_sglb_diag_gcn_stale;
     static uint64_t _paper_sglb_diag_gcn_profile_updates;
+    static bool _paper_sglb_trace;
     static bool _sglb_normalize_scores;
     static bool _sglb_local_damping;
     static SglbScoreMode _sglb_score_mode;
@@ -1028,6 +1064,15 @@ public:
     static uint64_t _sglb_ecn_cleared;
     static uint64_t _sglb_ecn_missing_metadata;
 private:
+    friend class PaperSglbTimer;
+    struct PaperSglbPortActivity {
+        std::deque<std::pair<simtime_picosec, simtime_picosec> > services;
+        simtime_picosec busy = 0;
+    };
+    unordered_map<BaseQueue*,PaperSglbPortActivity> _paper_sglb_activity;
+    unordered_map<BaseQueue*,uint64_t> _paper_sglb_control_bytes;
+    PaperSglbTimer* _paper_sglb_timer = NULL;
+    bool _paper_sglb_timer_pending = false;
     std::map<uint32_t, SglbCandidateState> _sglb_candidate_states;
     struct NetawareState {
         StorFeedbackLevels levels;
@@ -1131,13 +1176,13 @@ private:
         CongaDreState() : bytes(0), last_decay(0) {}
     };
     unordered_map<BaseQueue*,CongaDreState> _conga_dre;
+    simtime_picosec _conga_dre_epoch = UINT64_MAX;
     struct CongaPathInfo {
         uint8_t metric;
         simtime_picosec updated;
-        bool dirty;
-        CongaPathInfo() : metric(0), updated(0), dirty(false) {}
-        CongaPathInfo(uint8_t value, simtime_picosec when, bool changed = false)
-            : metric(value), updated(when), dirty(changed) {}
+        CongaPathInfo() : metric(0), updated(0) {}
+        CongaPathInfo(uint8_t value, simtime_picosec when)
+            : metric(value), updated(when) {}
     };
     // CONGA paper tables, local to each ToR. FromLeaf contains congestion
     // learned from arriving data; ToLeaf contains reverse-data feedback used
@@ -1146,7 +1191,6 @@ private:
         _conga_from_leaf;
     unordered_map<uint32_t, unordered_map<uint32_t,CongaPathInfo> >
         _conga_to_leaf;
-    unordered_map<uint32_t,uint32_t> _conga_feedback_cursor;
     unordered_map<uint32_t,NetawareExportState> _netaware_exported_state;
     NetawareExportTimer* _netaware_export_timer;
     bool _netaware_export_timer_pending;
@@ -1162,6 +1206,11 @@ private:
     void sglb_candidate_queues(uint32_t dst, vector<BaseQueue*>& queues);
     void paper_sglb_observe_remote_on_lookup(uint32_t destination_tor);
     void paper_sglb_emit_if_due();
+    static void paper_sglb_queue_activity(void* context, BaseQueue& queue,
+                                         const Packet& packet,
+                                         simtime_picosec serviced);
+    void paper_sglb_schedule_sample();
+    void paper_sglb_refresh_remote();
     uint32_t sglb_queue_kbytes(BaseQueue* q);
     double sglb_queue_fraction(BaseQueue* q);
     uint32_t sglb_utilization_percent(BaseQueue* q);

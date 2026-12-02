@@ -25,9 +25,9 @@ def main():
     ):
         assert removed not in main_roce
 
-    assert "SGLB_ECN_NEUTRAL" in switch_h
-    assert "SGLB_ECN_CLEAR" in switch_h
-    assert "SGLB_ECN_OBSERVE" not in switch_h
+    assert "GLB_ECN_NEUTRAL" in switch_h
+    assert "GLB_ECN_CLEAR" in switch_h
+    assert "GLB_ECN_OBSERVE" not in switch_h
     assert "ack.set_neutral_ecn(true)" in text(
         "sim/datacenter/fat_tree_switch.cpp")
     assert "ack.set_flags(ack.flags() & ~ECN_ECHO)" in text(

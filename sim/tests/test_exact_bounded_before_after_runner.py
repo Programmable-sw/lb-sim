@@ -36,7 +36,7 @@ def main():
         "full_global_p4_64mib_background_off",
     )
     assert tuple(runner.SCHEMES) == (
-        "sglb", "mrc", "ar", "avail", "grade", "netaware")
+        "glb", "mrc", "ar", "avail", "grade", "netaware")
 
     with tempfile.TemporaryDirectory() as temp_dir:
         args = Namespace(

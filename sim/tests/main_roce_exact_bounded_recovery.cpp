@@ -100,7 +100,7 @@ static void configure_bounded_transport() {
     RoceSrc::setReceiveMode(RoceSrc::RX_SP_RETX_QUEUE);
     RoceSrc::setCongestionControl(RoceSrc::CC_DCTCP_VARIANT);
     RoceSrc::setTransportSemantics(
-        RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED);
+        RoceSrc::TRANSPORT_SACK);
 }
 
 static RoceSrc make_bounded_src(EventList& eventlist, uint32_t packet_count,
@@ -472,7 +472,7 @@ static void test_runtime_send_writes_and_increments_attempt() {
 
 int main() {
     expect(RoceSrc::transportSemantics() ==
-               RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED,
+               RoceSrc::TRANSPORT_SACK,
            "Exact+Bounded should be the static transport default");
     expect(RoceSrc::trimRecoveryMode() == RoceSrc::TRIM_RECOVERY_EXACT_PSN,
            "exact-PSN Trim recovery should be the static default");

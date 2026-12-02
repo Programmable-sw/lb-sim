@@ -111,7 +111,7 @@ def test_build_command_changes_only_lb_and_output_paths(tmp_path):
         Path("/sim/htsim_roce"), traffic, output, 11077, seed=13
     )
 
-    assert command[command.index("-lb") + 1] == "sglb"
+    assert command[command.index("-lb") + 1] == "glb"
     assert command[command.index("-tm") + 1] == str(traffic)
     assert command[command.index("-o") + 1] == str(output)
     assert command[command.index("-conns") + 1] == "11077"

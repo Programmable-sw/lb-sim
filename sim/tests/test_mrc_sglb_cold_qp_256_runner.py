@@ -32,7 +32,7 @@ def main():
     assert runner.TOPOLOGY.spines == 64
     assert runner.TOPOLOGY.paths == 64
     assert runner.ACTIVE_EVS == 64
-    assert runner.SGLB_GCN_UPDATE_US == 15
+    assert runner.GLB_GCN_UPDATE_US == 15
     assert runner.DISCRETE_FIGURE_STEM == "cold_qp_discrete_start_diagnostics"
 
     flows = runner.build_probe_flows(13, sample_scale=0.05)
@@ -66,45 +66,45 @@ def main():
     assert "-mrc_congestion_policy" not in fixed_rr
 
     healthy = runner.build_command(
-        Path("sim"), "sglb", Path("traffic.cm"), Path("out.dat"),
+        Path("sim"), "glb", Path("traffic.cm"), Path("out.dat"),
         len(flows), 13, "healthy")
     assert "-path_hotspot_spines" not in healthy
-    assert option(healthy, "-sglb_update_us") == "1"
-    assert option(healthy, "-sglb_gcn_update_us") == "15"
+    assert option(healthy, "-glb_update_us") == "1"
+    assert option(healthy, "-glb_gcn_update_us") == "15"
 
     latest_sglb_stdout = "\n".join([
         "Standard 2-tier leaf-spine: nodes 256 leaves 4 spines 64 ",
         "RoceTransportConfig semantics=mrc_exact_bounded",
         "topology_path_combo=64",
-        "SGLB effective config: score mode nmrc_quantized_topk, "
+        "GLB effective config: score mode nmrc_quantized_topk, "
         "OFAT factor real_gcn_raw_linear, local quality update 1us, "
         "GCN update 15us, min choices 24",
-        "PaperSglbDiag route_calls=1 gcn_packets=1 gcn_bytes=256 "
+        "PaperGlbDiag route_calls=1 gcn_packets=1 gcn_bytes=256 "
         "gcn_deliveries=1 gcn_profile_updates=1 gcn_stale=0",
         "Flow Roce_0_64 1 finished at 2 total bytes 8192 "
         "bg traffic 0 flowid 1",
     ])
     runner.validate_cell(
-        latest_sglb_stdout, 0, "sglb", "healthy", 1)
+        latest_sglb_stdout, 0, "glb", "healthy", 1)
     no_real_gcn = latest_sglb_stdout.replace(
         "gcn_packets=1 gcn_bytes=256 gcn_deliveries=1 "
         "gcn_profile_updates=1",
         "gcn_packets=0 gcn_bytes=0 gcn_deliveries=0 "
         "gcn_profile_updates=0")
     try:
-        runner.validate_cell(no_real_gcn, 0, "sglb", "healthy", 1)
+        runner.validate_cell(no_real_gcn, 0, "glb", "healthy", 1)
     except RuntimeError as error:
         assert "real GCN" in str(error)
     else:
-        raise AssertionError("latest SGLB validation accepted zero real GCNs")
+        raise AssertionError("latest GLB validation accepted zero real GCNs")
     no_min24 = latest_sglb_stdout.replace(
         "min choices 24", "min choices 8")
     try:
-        runner.validate_cell(no_min24, 0, "sglb", "healthy", 1)
+        runner.validate_cell(no_min24, 0, "glb", "healthy", 1)
     except RuntimeError as error:
         assert "min choices 24" in str(error)
     else:
-        raise AssertionError("latest SGLB validation accepted non-min24 config")
+        raise AssertionError("latest GLB validation accepted non-min24 config")
 
     spec = flows[0]
     completions = {
@@ -115,7 +115,7 @@ def main():
             "rr": {spec["flow_id"]: {"src": spec["src"],
                                      "dst": spec["dst"],
                                      "finish_us": spec["start_us"] + 11}},
-            "sglb": {spec["flow_id"]: {"src": spec["src"],
+            "glb": {spec["flow_id"]: {"src": spec["src"],
                                        "dst": spec["dst"],
                                        "finish_us": spec["start_us"] + 9}},
         },
@@ -126,7 +126,7 @@ def main():
             "rr": {spec["flow_id"]: {"src": spec["src"],
                                      "dst": spec["dst"],
                                      "finish_us": spec["start_us"] + 22}},
-            "sglb": {spec["flow_id"]: {"src": spec["src"],
+            "glb": {spec["flow_id"]: {"src": spec["src"],
                                        "dst": spec["dst"],
                                        "finish_us": spec["start_us"] + 10}},
         },

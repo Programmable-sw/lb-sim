@@ -36,13 +36,13 @@ def test_matrix(runner):
         assert len({item.traffic_sha256 for item in specs}) == 1
         runner.validate_specs(specs, args)
         for item in specs:
-            assert "-sglb_background" in item.command
-            assert option(item.command, "-sglb_bg_links_per_direction") == "2"
-            assert option(item.command, "-sglb_bg_rate_gbps") == "350"
-            assert option(item.command, "-sglb_bg_on_us") == "400"
-            assert option(item.command, "-sglb_bg_off_us") == "400"
+            assert "-glb_background" in item.command
+            assert option(item.command, "-glb_bg_links_per_direction") == "2"
+            assert option(item.command, "-glb_bg_rate_gbps") == "350"
+            assert option(item.command, "-glb_bg_on_us") == "400"
+            assert option(item.command, "-glb_bg_off_us") == "400"
             assert option(item.command, "-end") == "100000"
-            assert option(item.command, "-sglb_min_choices") == str(
+            assert option(item.command, "-glb_min_choices") == str(
                 item.min_choices)
 
 

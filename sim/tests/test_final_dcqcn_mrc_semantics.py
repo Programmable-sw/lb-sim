@@ -38,7 +38,7 @@ def main():
         if "roce_trim_recovery=exact" not in final.stdout:
             raise AssertionError("default transport did not select exact Trim recovery")
         bounded = (
-            "RoceTransportConfig semantics=mrc_exact_bounded "
+            "RoceTransportConfig semantics=sack "
             "awnd=cwnd_minus_inflight exact_trim_attempt_id=on ")
         if bounded not in final.stdout:
             raise AssertionError(f"missing bounded transport config: {bounded!r}")
@@ -47,20 +47,10 @@ def main():
             traffic, temp / "legacy.dat",
             ["-roce_transport_semantics", "legacy",
              "-roce_trim_recovery", "cumulative"])
-        if legacy.returncode != 0:
+        if legacy.returncode == 0:
+            raise AssertionError("obsolete legacy transport mode was accepted")
+        if "-roce_transport_semantics is obsolete" not in legacy.stdout:
             raise AssertionError(legacy.stdout)
-        legacy_diag = (
-            "RoceTransportConfig semantics=legacy awnd=legacy "
-            "exact_trim_attempt_id=off recovery_reserve_bytes=0")
-        if legacy_diag not in legacy.stdout:
-            raise AssertionError(
-                f"missing explicit legacy transport config: {legacy_diag!r}")
-        legacy_cc = (
-            "FinalCcMrcConfig dctcp_variant_inflate=natural "
-            "mrc_ecn_trim_penalty=mode_uniform")
-        if legacy_cc not in legacy.stdout:
-            raise AssertionError(
-                f"missing legacy Natural inflate config: {legacy_cc!r}")
 
         inconsistent = run(
             traffic, temp / "inconsistent.dat",
@@ -68,7 +58,7 @@ def main():
              "-roce_trim_recovery", "cumulative"])
         if inconsistent.returncode == 0:
             raise AssertionError(
-                "bounded transport accepted cumulative Trim recovery")
+                "obsolete bounded transport alias was accepted")
         default_diag = (
             "MrcPolicyDiag policy=skip_once "
             "all_skip_resolution=ordinary_rotation")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare asynchronous random exact-min28 SGLB with OPS on healthy A2A."""
+"""Compare asynchronous random exact-min28 GLB with OPS on healthy A2A."""
 
 import argparse
 import concurrent.futures
@@ -25,10 +25,10 @@ def make_specs(args):
 
 def command_for(spec, artifacts, args):
     command = common.command_for(spec, artifacts, args)
-    if spec.scheme == "sglb":
+    if spec.scheme == "glb":
         command.extend((
-            "-sglb_min_choices", "28",
-            "-sglb_candidate_policy", "exact_min",
+            "-glb_min_choices", "28",
+            "-glb_candidate_policy", "exact_min",
         ))
     return command
 
@@ -37,7 +37,7 @@ def validate_row(row):
     if not (row["returncode"] == 0 and row["config_ok"] and
             row["all_flows_completed"] and row["completed"] == 65280):
         raise ValueError(f"invalid {row['scheme']} seed{row['seed']}")
-    if row["scheme"] == "sglb":
+    if row["scheme"] == "glb":
         with gzip.open(row["stdout_gz"], "rt", encoding="utf-8") as handle:
             text = handle.read()
         required = (
@@ -45,18 +45,18 @@ def validate_row(row):
             "candidate dispatch random, GCN cadence independent"
         )
         if required not in text:
-            raise ValueError("SGLB effective configuration is not exact-min28")
+            raise ValueError("GLB effective configuration is not exact-min28")
 
 
 def write_report(path, rows, summaries):
     common.write_report(path, rows, summaries)
     text = path.read_text(encoding="utf-8")
     text = text.replace(
-        "# 默认 SGLB 与 OPS 健康低压对比",
-        "# exact-min28 SGLB 与 OPS 健康低压对比")
+        "# 默认 GLB 与 OPS 健康低压对比",
+        "# exact-min28 GLB 与 OPS 健康低压对比")
     text = text.replace(
-        "默认 SGLB 为异步 GCN、random、min20、整档补足。",
-        "SGLB 为异步 GCN、random、min28、精确补足。")
+        "默认 GLB 为异步 GCN、random、min20、整档补足。",
+        "GLB 为异步 GCN、random、min28、精确补足。")
     path.write_text(text, encoding="utf-8")
 
 
@@ -85,10 +85,10 @@ def main(argv=None):
                                  connections=None):
         command = original_build_command(
             spec, sim, traffic_file, case_dir, nodes, connections)
-        if spec.scheme == "sglb":
+        if spec.scheme == "glb":
             command.extend((
-                "-sglb_min_choices", "28",
-                "-sglb_candidate_policy", "exact_min",
+                "-glb_min_choices", "28",
+                "-glb_candidate_policy", "exact_min",
             ))
         return command
 

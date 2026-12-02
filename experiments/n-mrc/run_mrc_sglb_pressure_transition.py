@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the focused 5 ms MRC-versus-SGLB pressure-transition comparison."""
+"""Run the focused 5 ms MRC-versus-GLB pressure-transition comparison."""
 
 import argparse
 import concurrent.futures
@@ -112,7 +112,7 @@ def pair_flows(traffic, mrc_rows, sglb_completions):
         missing = sorted(expected - set(sglb_completions))
         extra = sorted(set(sglb_completions) - expected)
         raise ValueError(
-            "SGLB flow IDs do not match traffic: missing={} extra={}".format(
+            "GLB flow IDs do not match traffic: missing={} extra={}".format(
                 missing[:10], extra[:10]
             )
         )
@@ -121,7 +121,7 @@ def pair_flows(traffic, mrc_rows, sglb_completions):
         spec = traffic[flow_id]
         mrc = mrc_by_id[flow_id]
         sglb = sglb_completions[flow_id]
-        for name, row in (("MRC", mrc), ("SGLB", sglb)):
+        for name, row in (("MRC", mrc), ("GLB", sglb)):
             if int(row["src"]) != spec["src"] or int(row["dst"]) != spec["dst"]:
                 raise ValueError(
                     "{} identity mismatch for flow {}".format(name, flow_id)
@@ -193,7 +193,7 @@ def build_sglb_command(sim, traffic, output, connections, seed=SEED):
         "-nodes", "128",
         "-conns", str(connections),
         "-tiers", "2",
-        "-lb", "sglb",
+        "-lb", "glb",
         "-linkspeed", "400000",
         "-queue_type", "composite_ecn_lb",
         "-host_queue_type", "prio",
@@ -306,7 +306,7 @@ def validate_sglb_text(text, connections):
         "cc mode dctcp_variant",
         "RoCE receive mode sp",
         "RoceTransportConfig semantics=mrc_exact_bounded",
-        "SGLB effective config: score mode nmrc_quantized_topk, "
+        "GLB effective config: score mode nmrc_quantized_topk, "
         "local quality update 1us, GCN update 5us",
         "nmrc_levels 4",
         "min choices 3",
@@ -314,10 +314,10 @@ def validate_sglb_text(text, connections):
     missing = [token for token in required if token not in text]
     completions = parse_completion_text(text)
     if missing:
-        raise ValueError("SGLB config diagnostics missing: " + repr(missing))
+        raise ValueError("GLB config diagnostics missing: " + repr(missing))
     if len(completions) != connections:
         raise ValueError(
-            "SGLB completions {} != {}".format(len(completions), connections)
+            "GLB completions {} != {}".format(len(completions), connections)
         )
     return completions
 
@@ -365,7 +365,7 @@ def run_sglb_cell(load, sim, out, force=False):
     completions = validate_sglb_text(text, connections)
     if process.returncode != 0:
         raise RuntimeError(
-            "SGLB load {} returned {}".format(load, process.returncode)
+            "GLB load {} returned {}".format(load, process.returncode)
         )
     temporary_gzip = cell / ".stdout.log.gz.tmp"
     with gzip.open(temporary_gzip, "wt", encoding="utf-8") as handle:
@@ -375,7 +375,7 @@ def run_sglb_cell(load, sim, out, force=False):
     metadata = {
         "load_pct": load,
         "seed": SEED,
-        "scheme": "sglb",
+        "scheme": "glb",
         "connections": connections,
         "returncode": process.returncode,
         "valid": 1,
@@ -424,9 +424,9 @@ def plot_summary(rows, out):
             sizes, actionable, marker="o", linewidth=2.2,
             color=colors[load], label="{}% load".format(load))
     axes[0].axhline(1.0, color="#50555A", linestyle="--", linewidth=1.2)
-    axes[0].set_ylabel("MRC / SGLB paired FCT\n(geometric mean)")
+    axes[0].set_ylabel("MRC / GLB paired FCT\n(geometric mean)")
     axes[0].set_title(
-        "MRC versus SGLB under sustained path asymmetry", fontweight="bold")
+        "MRC versus GLB under sustained path asymmetry", fontweight="bold")
     axes[0].grid(alpha=0.25)
     axes[0].legend(frameon=False)
     axes[1].set_ylabel("MRC flows with actionable feedback")
@@ -474,7 +474,7 @@ def main():
         for future in concurrent.futures.as_completed(futures):
             load = futures[future]
             results[load] = future.result()
-            print("validated SGLB {}%".format(load), flush=True)
+            print("validated GLB {}%".format(load), flush=True)
 
     all_summary = []
     cells = []
@@ -503,7 +503,7 @@ def main():
             },
             {
                 "load_pct": load,
-                "scheme": "sglb",
+                "scheme": "glb",
                 "connections": len(completions),
                 "valid": int(sglb_metadata["valid"]),
                 "sim_sha256": sim_sha,

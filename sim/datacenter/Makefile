@@ -38,7 +38,7 @@ main_tcp.o: main_tcp.cpp ${DEPS}
 main_ndp.o: main_ndp.cpp ${DEPS}
 	$(CC) $(INCLUDE) $(CFLAGS) -c main_ndp.cpp 
 
-main_roce.o: main_roce.cpp ${DEPS}
+main_roce.o: main_roce.cpp ../fabric_audit.h ../dual_loop_audit.h ../glb_audit.h ../glb_quality.h ../mrc_glb_experiment.h ../experiment_downlink.h ../roce_nic.h ${DEPS}
 	$(CC) $(INCLUDE) $(CFLAGS) -c main_roce.cpp
 
 main_hpcc.o: main_hpcc.cpp ${DEPS}
@@ -74,7 +74,7 @@ camcubetopology.o: camcubetopology.cpp camcubetopology.h topology.h ${DEPS}
 subflow_control.o: subflow_control.cpp subflow_control.h  ${DEPS}
 	$(CC) $(INCLUDE) $(CFLAGS) -c subflow_control.cpp
 
-fat_tree_topology.o: fat_tree_topology.cpp fat_tree_topology.h fat_tree_switch.h topology.h ${DEPS}
+fat_tree_topology.o: fat_tree_topology.cpp fat_tree_topology.h fat_tree_switch.h topology.h ../experiment_downlink.h ${DEPS}
 	$(CC) $(INCLUDE) $(CFLAGS) -c fat_tree_topology.cpp
 
 main_waterfill.o: main_waterfill.cpp connection_matrix.h connection_matrix.cpp ${DEPS}
@@ -89,7 +89,7 @@ oversubscribed_fat_tree_topology.o: oversubscribed_fat_tree_topology.cpp oversub
 multihomed_fat_tree_topology.o: multihomed_fat_tree_topology.cpp multihomed_fat_tree_topology.h topology.h ${DEPS}
 	$(CC) $(INCLUDE) $(CFLAGS) -c multihomed_fat_tree_topology.cpp
 
-fat_tree_switch.o: fat_tree_switch.h fat_tree_switch.cpp sglb_score_topk.h ${DEPS}
+fat_tree_switch.o: fat_tree_switch.h fat_tree_switch.cpp sglb_score_topk.h ../dual_loop_audit.h ../glb_audit.h ../glb_quality.h ../mrc_glb_experiment.h ../broadcom_mmu.h ${DEPS}
 	$(CC) $(INCLUDE) $(CFLAGS) -c fat_tree_switch.cpp
 
 main_eqds.o: main_eqds.cpp

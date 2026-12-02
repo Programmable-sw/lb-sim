@@ -12,9 +12,9 @@ BINARY = ROOT / "sim/datacenter/htsim_roce"
 def run(traffic, output, extra_args):
     command = [
         str(BINARY), "-o", str(output), "-tm", str(traffic),
-        "-nodes", "256", "-conns", "0", "-tiers", "2", "-lb", "sglb",
+        "-nodes", "256", "-conns", "0", "-tiers", "2", "-lb", "glb",
         "-queue_type", "composite_ecn_lb", "-host_queue_type", "prio",
-        "-cc", "dctcp_variant", "-end", "1", "-linkspeed", "400000",
+        "-end", "1", "-linkspeed", "400000",
         "-paths", "64",
         *extra_args,
     ]
@@ -23,17 +23,18 @@ def run(traffic, output, extra_args):
         stderr=subprocess.STDOUT, check=False)
 
 
-def require_config(result, score_mode, levels, min_choices=24):
+def require_config(result, k=8, weights="0.5/0/0.5/0/0"):
     if result.returncode != 0:
         raise AssertionError(result.stdout)
-    expected = f"SGLB effective config: score mode {score_mode}"
+    expected = f"Paper GLB effective config: five-factor weights {weights}"
     if expected not in result.stdout:
-        raise AssertionError(f"missing score mode {expected!r}")
-    if f"nmrc_levels {levels}" not in result.stdout:
-        raise AssertionError(f"missing n-MRC level count {levels}")
-    if f"min choices {min_choices}" not in result.stdout:
-        raise AssertionError(
-            f"SGLB candidate minimum is not {min_choices}")
+        raise AssertionError(f"missing factor profile {expected!r}")
+    if "selector strict_topk" not in result.stdout:
+        raise AssertionError("canonical GLB selector is not strict top-K")
+    if f"top-K {k}" not in result.stdout:
+        raise AssertionError(f"GLB top-K is not {k}")
+    if "local 1us, GCN 15us" not in result.stdout:
+        raise AssertionError("GLB refresh cadence does not match the paper")
 
 
 def main():
@@ -43,25 +44,46 @@ def main():
         traffic.write_text("Nodes 256\nConnections 0\n", encoding="utf-8")
 
         default = run(traffic, temp / "default.dat", [])
-        require_config(default, "nmrc_quantized_topk", 4)
+        require_config(default)
+        required = (
+            "Paper GLB effective config: five-factor weights ",
+            "selector strict_topk",
+            "top-K 8",
+            "local 1us, GCN 15us",
+            "cc profile dctcp_variant",
+            "GLB default receive mode sp for packet granularity",
+        )
+        for marker in required:
+            if marker not in default.stdout:
+                raise AssertionError(
+                    f"missing canonical GLB marker {marker!r}\n"
+                    f"{default.stdout}")
 
-        legacy = run(
-            traffic, temp / "legacy.dat",
-            ["-sglb_score_mode", "legacy"])
-        require_config(legacy, "legacy", 4)
+        flowlet = run(
+            traffic, temp / "flowlet.dat",
+            ["-ar_granularity", "flowlet"])
+        if "cc profile dcqcn" not in flowlet.stdout:
+            raise AssertionError(flowlet.stdout)
+        if "GLB default receive mode gbn for flowlet granularity" not in flowlet.stdout:
+            raise AssertionError(flowlet.stdout)
 
-        level8 = run(
-            traffic, temp / "level8.dat", ["-sglb_nmrc_levels", "8"])
-        require_config(level8, "nmrc_quantized_topk", 8)
+        topk2 = run(
+            traffic, temp / "topk2.dat", ["-glb_topk", "2"])
+        require_config(topk2, k=2)
+
+        all_factors = run(
+            traffic, temp / "all_factors.dat",
+            ["-glb_factors", "0.2", "0.2", "0.2", "0.2", "0.2"])
+        require_config(all_factors, weights="0.2/0.2/0.2/0.2/0.2")
 
         for index, removed_mode in enumerate(
                 ("nmrc_grade", "nmrc_grade_ranked")):
             removed = run(
                 traffic, temp / f"removed_{index}.dat",
-                ["-sglb_score_mode", removed_mode])
+                ["-glb_score_mode", removed_mode])
             if removed.returncode == 0:
                 raise AssertionError(
-                    f"removed SGLB mode was accepted: {removed_mode}")
+                    f"removed GLB mode was accepted: {removed_mode}")
 
 
 if __name__ == "__main__":

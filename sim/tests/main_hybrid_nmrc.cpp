@@ -377,7 +377,7 @@ static void test_data_packet_carries_exact_ev_and_retransmission_reselects_it() 
     RoceSrc::setLoadBalancing(RoceSrc::LB_NMRC);
     RoceSrc::setPathEntropySize(8);
     RoceSrc::setCongestionControl(RoceSrc::CC_NONE);
-    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_LEGACY);
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_GBN);
     RoceSrc::setReceiveMode(RoceSrc::RX_SP_RETX_QUEUE);
     RoceSrc* src = make_src(1301);
     src->_route = &route;

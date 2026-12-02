@@ -34,7 +34,7 @@ void Switch::sendPause(LosslessQueue* problem, unsigned int wait){
 void Switch::configureLossless(){
     for (size_t i = 0;i < _ports.size();i++){
         LosslessQueue* q = (LosslessQueue*)_ports.at(i);    
-        q->setSwitch(this);
+        // addPort() already binds every output queue to this switch.
         q->initThresholds();
     }
 };

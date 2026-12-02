@@ -11,6 +11,7 @@ def test_short_flows_are_forced_to_ecmp(tmp_path: Path) -> None:
         "#!/usr/bin/env python3\n"
         "import pathlib, re, sys\n"
         "tm = pathlib.Path(sys.argv[sys.argv.index('-tm') + 1])\n"
+        "(tm.parent / 'last-argv.txt').write_text(' '.join(sys.argv[1:]))\n"
         "for line in tm.read_text().splitlines():\n"
         "    m = re.search(r' size (\\d+)', line)\n"
         "    if m: print('flow finished at 1 total bytes ' + m.group(1))\n"
@@ -41,6 +42,10 @@ def test_short_flows_are_forced_to_ecmp(tmp_path: Path) -> None:
     assert all(" lb ecmp" not in line for line in flow_lines[:collective_count])
     assert flow_lines[collective_count:]
     assert all(line.endswith(" lb ecmp") for line in flow_lines[collective_count:])
+    argv = (out / "last-argv.txt").read_text().split()
+    assert argv[argv.index("-roce_rx_mode") + 1] == "sp"
+    assert argv[argv.index("-roce_sack_bitmap_bits") + 1] == "64"
+    assert argv[argv.index("-roce_trim_recovery") + 1] == "exact"
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the approved final OPS/REPS/MRC/SGLB/n-MRC comparison matrix.
+"""Run the approved final OPS/REPS/MRC/GLB/n-MRC comparison matrix.
 
 The runner attempts one 512-node resource gate.  If that gate cannot finish,
 the entire experiment is rebuilt at 256 nodes; result sets never mix scales.
@@ -32,7 +32,7 @@ import experiment_metrics as metrics  # noqa: E402
 
 
 CANONICAL_SEEDS = (13, 29, 47)
-TEST_SCHEMES = ("ops", "reps", "mrc", "sglb", "n-mrc")
+TEST_SCHEMES = ("ops", "reps", "mrc", "glb", "n-mrc")
 HEALTHY_SCHEMES = ("ecmp",) + TEST_SCHEMES
 LB_NAMES = {scheme: scheme for scheme in HEALTHY_SCHEMES}
 SCHEME_ARGS = {
@@ -40,7 +40,7 @@ SCHEME_ARGS = {
     "ops": (),
     "reps": ("-reps_buffer", "8"),
     "mrc": (),
-    "sglb": (),
+    "glb": (),
     "n-mrc": (
         "-nmrc_reroute_policy", "better_ge3",
         "-nmrc_fastcnp", "on",
@@ -347,7 +347,7 @@ def config_ok(text, spec, returncode, nodes):
         "ops": (),
         "reps": ("reps buffer size 8",),
         "mrc": ("MrcPolicyDiag policy=skip_once",),
-        "sglb": ("SglbRouteDiag ",),
+        "glb": ("GlbRouteDiag ",),
         "n-mrc": (
             "HybridNmrcConfig ev_mode=encoded ",
             "reroute_policy=better_ge3 fastcnp=on",
@@ -357,7 +357,7 @@ def config_ok(text, spec, returncode, nodes):
     if spec.scenario.mixed:
         condition_required.append("MixedLbDiag enabled=on")
     if spec.scenario.background:
-        condition_required.append("SGLB fixed-link background enabled")
+        condition_required.append("GLB fixed-link background enabled")
     if spec.scenario.degraded:
         condition_required.append(
             "Slow ToR-to-agg uplinks "

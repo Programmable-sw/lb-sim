@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the default SGLB against OPS on healthy low-pressure A2A."""
+"""Compare the default GLB against OPS on healthy low-pressure A2A."""
 
 import argparse
 import concurrent.futures
@@ -18,7 +18,7 @@ import run_final_512_comparison as base  # noqa: E402
 
 
 SEEDS = (13, 29, 47)
-SCHEMES = ("sglb", "ops")
+SCHEMES = ("glb", "ops")
 SCENARIO = base.Scenario(
     "healthy_alltoall_64mib_p4", "healthy_alltoall", "all_to_all",
     "alltoall", size_mib=64, parallel=4)
@@ -58,7 +58,7 @@ def validate_row(row):
     if not (row["returncode"] == 0 and row["config_ok"] and
             row["all_flows_completed"] and row["completed"] == 65280):
         raise ValueError(f"invalid {row['scheme']} seed{row['seed']}")
-    if row["scheme"] == "sglb":
+    if row["scheme"] == "glb":
         with gzip.open(row["stdout_gz"], "rt", encoding="utf-8") as handle:
             text = handle.read()
         required = (
@@ -66,7 +66,7 @@ def validate_row(row):
             "candidate dispatch random, GCN cadence independent"
         )
         if required not in text:
-            raise ValueError("SGLB effective defaults do not match the decision")
+            raise ValueError("GLB effective defaults do not match the decision")
 
 
 def enrich(row):
@@ -77,16 +77,16 @@ def enrich(row):
         "queue_p99_fraction": diag(
             row, "QueueCvDiag.spine_queue_p99_fraction", 0),
         "avg_available_choices": diag(
-            row, "SglbRouteDiag.avg_available_choices", 64),
+            row, "GlbRouteDiag.avg_available_choices", 64),
         "avg_candidate_choices": diag(
-            row, "SglbRouteDiag.avg_candidate_choices", 64),
+            row, "GlbRouteDiag.avg_candidate_choices", 64),
         "avg_best_quality_choices": diag(
-            row, "SglbRouteDiag.avg_best_quality_choices", 64),
+            row, "GlbRouteDiag.avg_best_quality_choices", 64),
         "retransmissions": diag(row, "RoceDiag.retx_packets", 0),
         "trims": diag(row, "QueueDiag.composite_trims", 0),
         "ecn_marks": diag(row, "QueueDiag.composite_ecn_marks", 0),
     })
-    # OPS does not emit SGLB route diagnostics, but its effective spray set is
+    # OPS does not emit GLB route diagnostics, but its effective spray set is
     # the complete 64-path plane.
     if row["scheme"] == "ops":
         result["avg_available_choices"] = 64
@@ -125,15 +125,15 @@ def summarize(rows):
 
 
 def write_report(path, rows, summaries):
-    sglb = next(row for row in summaries if row["scheme"] == "sglb")
+    sglb = next(row for row in summaries if row["scheme"] == "glb")
     verdict = (
         "通过" if sglb["cct_us_gmean_ratio_vs_ops"] <= 1.01 and
         sglb["p99_fct_us_gmean_ratio_vs_ops"] <= 1.01 else "未通过")
     lines = [
-        "# 默认 SGLB 与 OPS 健康低压对比", "",
+        "# 默认 GLB 与 OPS 健康低压对比", "",
         f"结论：健康场景 1% guardrail **{verdict}**。", "",
         "场景：256 主机、64 路径、健康对称 p4 A2A、每源 64 MiB、"
-        "seeds 13/29/47。默认 SGLB 为异步 GCN、random、min20、整档补足。", "",
+        "seeds 13/29/47。默认 GLB 为异步 GCN、random、min20、整档补足。", "",
         "## 三 seed 汇总", "",
         "| 方案 | CCT几何均值 | mean FCT | p99 FCT | CCT/OPS | p99/OPS | "
         "spine queue CV | 平均候选数 |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -156,7 +156,7 @@ def write_report(path, rows, summaries):
             f"{row['spine_queue_cv']:.5f} | {row['avg_candidate_choices']:.3f} | "
             f"{int(row['retransmissions'])} | {int(row['trims'])} | "
             f"{int(row['ecn_marks'])} |")
-    lines.extend(["", "候选数反映 SGLB 可喷洒路径集合；OPS 固定记为全部64路径。"
+    lines.extend(["", "候选数反映 GLB 可喷洒路径集合；OPS 固定记为全部64路径。"
                   "spine queue CV 与 FCT 共同用于判断是否存在不均匀或并行度下降。"])
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -195,7 +195,7 @@ def main(argv=None):
     base.write_csv(args.out / "cells.csv", rows)
     base.write_csv(args.out / "summary.csv", summaries)
     write_report(args.out / "report_zh.md", rows, summaries)
-    print("completed healthy low-pressure SGLB vs OPS comparison")
+    print("completed healthy low-pressure GLB vs OPS comparison")
     return 0
 
 

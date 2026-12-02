@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused full-volume periodic-background A2A scan for SGLB min choices."""
+"""Focused full-volume periodic-background A2A scan for GLB min choices."""
 
 import argparse
 import concurrent.futures
@@ -88,13 +88,13 @@ def validate_specs(specs, args):
         command = list(spec.command)
         required = {
             "-end": "100000",
-            "-sglb_bg_links_per_direction": "2",
-            "-sglb_bg_rate_gbps": "350",
-            "-sglb_bg_on_us": "400",
-            "-sglb_bg_off_us": "400",
+            "-glb_bg_links_per_direction": "2",
+            "-glb_bg_rate_gbps": "350",
+            "-glb_bg_on_us": "400",
+            "-glb_bg_off_us": "400",
         }
-        if "-sglb_background" not in command:
-            raise ValueError("periodic SGLB background is missing")
+        if "-glb_background" not in command:
+            raise ValueError("periodic GLB background is missing")
         for option, expected in required.items():
             if command[command.index(option) + 1] != expected:
                 raise ValueError(f"incorrect {option}")
@@ -172,7 +172,7 @@ def _write_report(path, summary, rankings):
         "The observed candidate set stayed above min40; this run does not "
         "exercise the configured lower bound strongly enough.")
     lines = [
-        "# SGLB high-pressure A2A min-choice scan", "", conclusion, "",
+        "# GLB high-pressure A2A min-choice scan", "", conclusion, "",
         "One seed (13), 256 hosts, 64 paths, global p16 A2A, full 256 MiB "
         "per source, and periodic 350 Gbit/s background at 400 us ON/OFF.",
         "", pressure, "", "## Candidate summary", "",

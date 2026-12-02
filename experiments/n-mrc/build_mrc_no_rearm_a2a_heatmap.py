@@ -28,8 +28,8 @@ OUT = (
     ROOT / "experiments/n-mrc/output/"
     "mrc_one_cycle_no_rearm_a2a_three_seed_20260725/heatmap")
 SEEDS = (13, 29, 47)
-SCHEMES = ("ops", "reps", "mrc", "sglb", "n-mrc")
-ESTABLISHED_BASELINES = ("ops", "reps", "mrc", "sglb")
+SCHEMES = ("ops", "reps", "mrc", "glb", "n-mrc")
+ESTABLISHED_BASELINES = ("ops", "reps", "mrc", "glb")
 
 
 def read_csv(path):
@@ -174,7 +174,7 @@ def render(scenarios, labels, source):
         rotation=38, ha="right", fontsize=9)
     axis.set_yticks(range(len(SCHEMES)))
     axis.set_yticklabels(
-        ["OPS", "REPS", "MRC", "SGLB", "n-MRC"], fontsize=11)
+        ["OPS", "REPS", "MRC", "GLB", "n-MRC"], fontsize=11)
     axis.set_title(
         "All-to-All CCT · 128 nodes · three-seed geometric mean\n"
         "MRC uses one-cycle no-rearm; lower is better",

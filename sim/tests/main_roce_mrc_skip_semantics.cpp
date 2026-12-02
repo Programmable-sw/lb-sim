@@ -172,7 +172,7 @@ static void test_all_skip_tokens_resolve_by_ordinary_rotation_progress() {
 static void configure_bounded_skip_source(RoceSrc& src,
                                           uint32_t packet_count) {
     RoceSrc::setTransportSemantics(
-        RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED);
+        RoceSrc::TRANSPORT_SACK);
     RoceSrc::setReceiveMode(RoceSrc::RX_SP_RETX_QUEUE);
     RoceSrc::setCongestionControl(RoceSrc::CC_NONE);
     RoceSrc::setLoadBalancing(RoceSrc::LB_MRC);

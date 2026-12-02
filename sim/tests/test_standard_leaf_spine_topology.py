@@ -17,7 +17,7 @@ SUPPORTED_SCALES = {
     4096: 64,
     8192: 128,
 }
-SUPPORTED_SCALE_TEXT = "256, 512, 1024, 2048, 4096, 8192"
+SUPPORTED_SCALE_TEXT = "16, 256, 512, 1024, 2048, 4096, 8192"
 
 
 def run(nodes, include_nodes=True):
@@ -75,6 +75,12 @@ def verify_rejected(nodes):
 
 
 def main():
+    topology_cpp = (ROOT / "sim/datacenter/fat_tree_topology.cpp").read_text(
+        encoding="utf-8")
+    if "_radix_down[TOR_TIER] + _radix_up[TOR_TIER]" not in topology_cpp:
+        raise AssertionError("leaf MMU must use downlink plus uplink ports")
+    if "_radix_down[AGG_TIER] + _radix_up[AGG_TIER]" not in topology_cpp:
+        raise AssertionError("spine/aggregation MMU must use its complete radix")
     verify(256, 4, include_nodes=False)
     for nodes, leaves in SUPPORTED_SCALES.items():
         verify(nodes, leaves)

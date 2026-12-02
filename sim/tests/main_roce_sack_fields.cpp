@@ -73,7 +73,7 @@ static void expect(bool condition, const char* message) {
 
 static void test_default_sack_packet_uses_64bit_window(EventList& eventlist) {
     RoceSrc::setSackBitmapBits(64);
-    RoceSrc::setReceiveMode(RoceSrc::RX_SP_RETX_QUEUE);
+    RoceSrc::setReceiveMode(RoceSrc::RX_TRACKED_64);
     RoceSrc::setOooWindowPkts(1);
     RoceSrc::setOooTolerance(timeFromUs((uint32_t)1000));
 
@@ -106,7 +106,7 @@ static void test_default_sack_packet_uses_64bit_window(EventList& eventlist) {
 
 static void test_128bit_sack_packet_preserves_high_word_coverage(EventList& eventlist) {
     RoceSrc::setSackBitmapBits(128);
-    RoceSrc::setReceiveMode(RoceSrc::RX_SP_RETX_QUEUE);
+    RoceSrc::setReceiveMode(RoceSrc::RX_TRACKED_64);
     RoceSrc::setOooWindowPkts(1);
     RoceSrc::setOooTolerance(timeFromUs((uint32_t)1000));
 
@@ -143,7 +143,7 @@ static void test_rxtpsn_suppresses_duplicate_sack_retransmission(EventList& even
     // This case exercises the legacy RxtPSN duplicate-SACK queue directly.
     // Exact-bounded recovery requires per-PSN attempt state populated by real
     // sends and is covered by main_roce_exact_bounded_recovery.cpp.
-    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_LEGACY);
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_GBN);
     RoceSrc::setCongestionControl(RoceSrc::CC_NONE);
 
     DataCaptureSink data;
@@ -204,6 +204,7 @@ static void test_sack_nack_size_tracks_encoded_bitmap_width() {
 int main() {
     EventList eventlist;
     Packet::set_packet_size(1000);
+    RoceSrc::setTransportSemantics(RoceSrc::TRANSPORT_SACK);
     test_default_sack_packet_uses_64bit_window(eventlist);
     test_128bit_sack_packet_preserves_high_word_coverage(eventlist);
     test_rxtpsn_suppresses_duplicate_sack_retransmission(eventlist);

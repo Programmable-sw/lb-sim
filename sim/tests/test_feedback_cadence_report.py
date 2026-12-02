@@ -22,7 +22,7 @@ SIMULATOR_HASH = hashlib.sha256(SIMULATOR.read_bytes()).hexdigest()
 SEEDS = (13, 29, 47)
 SUBJECTS = ("avail", "grade", "netaware")
 RUNNER_SCHEMES = (
-    "ecmp_rr", "ops", "reps", "mrc", "sglb", "ar", "drill",
+    "ecmp_rr", "ops", "reps", "mrc", "glb", "ar", "drill",
     "avail", "grade", "netaware",
 )
 CADENCES = ("fixed5", "fixed_rtt", "bdp_triggered")
@@ -1266,7 +1266,7 @@ def test_ar_scheme_uses_runner_cli_lb_mapping_strictly():
             manifest["scheme"] = "ar"
             manifest["cadence"] = "none"
             argv = manifest["argv"]
-            argv[argv.index("-lb") + 1] = "adaptive-routing"
+            argv[argv.index("-lb") + 1] = "ar"
             feedback_options = {
                 "-stor_feedback_pkts", "-stor_feedback_min_us",
                 "-stor_feedback_max_us", "-stor_trim_feedback_min_us",
@@ -1305,7 +1305,7 @@ def test_ar_scheme_uses_runner_cli_lb_mapping_strictly():
             if "scheme_config" in item["reason"]
         ]
         assert len(matching) == 1
-        assert "adaptive-routing" in matching[0]["reason"]
+        assert "ar" in matching[0]["reason"]
 
 
 def test_duplicate_seed_and_mixed_provenance_are_rejected():

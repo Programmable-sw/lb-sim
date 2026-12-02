@@ -21,12 +21,12 @@ for seed in (13, 29, 47):
     for levels in (4, 8):
         d = out / f'seed{seed}_levels{levels}'
         cmd = list(base.build_command(sim, traffic, d/'logout.dat', n, seed, workload, 1))
-        cmd += ['-sglb_candidate_policy', 'whole_grade_min', '-sglb_nmrc_levels', str(levels)]
+        cmd += ['-glb_candidate_policy', 'whole_grade_min', '-glb_nmrc_levels', str(levels)]
         specs.append((levels, base.CellSpec(workload, seed, 1, traffic,
             base.metrics.file_sha256(traffic), n, flows, d, d/'logout.dat', tuple(cmd))))
 # Parent parser hard-codes four levels. Check the actual requested level instead.
 def config_ok(text, spec, code):
-    level = spec.command[spec.command.index('-sglb_nmrc_levels')+1]
+    level = spec.command[spec.command.index('-glb_nmrc_levels')+1]
     return code == 0 and all(s in text for s in (
         'OFAT factor real_gcn_raw_linear', 'min choices 1,',
         'candidate policy whole_grade_min', f'nmrc_levels {level},',

@@ -28,7 +28,7 @@ def test_commands_are_identical_except_lb_and_output(tmp_path):
     mrc = runner.build_command(
         Path("/sim/htsim_roce"), "mrc", traffic, tmp_path / "mrc.dat", 18, 13)
     sglb = runner.build_command(
-        Path("/sim/htsim_roce"), "sglb", traffic, tmp_path / "sglb.dat", 18, 13)
+        Path("/sim/htsim_roce"), "glb", traffic, tmp_path / "sglb.dat", 18, 13)
 
     def options(command):
         return {
@@ -38,7 +38,7 @@ def test_commands_are_identical_except_lb_and_output(tmp_path):
 
     left, right = options(mrc), options(sglb)
     assert left.pop("-lb") == "mrc"
-    assert right.pop("-lb") == "sglb"
+    assert right.pop("-lb") == "glb"
     left.pop("-o")
     right.pop("-o")
     assert left == right
@@ -62,7 +62,7 @@ def test_parsers_extract_mrc_and_sglb_mechanism_diagnostics():
         "post_cooldown_first_clean=0\n"
     )
     sglb_text = (
-        "SglbRouteDiag route_calls=100 avg_available_choices=8 "
+        "GlbRouteDiag route_calls=100 avg_available_choices=8 "
         "avg_candidate_choices=3.2 avg_best_quality_choices=3 "
         "avg_distinct_qualities=2 all_same_quality_calls=10 "
         "all_zero_quality_calls=8 selected_nonbest_quality=0 "
@@ -97,7 +97,7 @@ def test_strict_pairing_and_summary_use_per_flow_geometric_mean():
             1: {"flow_id": 1, "src": 1, "dst": 2, "finish_us": 108.0},
             2: {"flow_id": 2, "src": 3, "dst": 4, "finish_us": 105.0},
         },
-        "sglb": {
+        "glb": {
             1: {"flow_id": 1, "src": 1, "dst": 2, "finish_us": 104.0},
             2: {"flow_id": 2, "src": 3, "dst": 4, "finish_us": 109.0},
         },

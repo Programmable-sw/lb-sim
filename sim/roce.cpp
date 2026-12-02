@@ -6,6 +6,8 @@
 #include <cstring>
 #include "roce.h"
 #include "conga_model.h"
+#include "mrc_ev_model.h"
+#include "mrc_glb_experiment.h"
 #include "queue.h"
 #include <stdio.h>
 #include "switch.h"
@@ -79,12 +81,13 @@ simtime_picosec RoceSrc::_min_rto = timeFromUs((uint32_t)DEFAULT_RTO_MIN);
 simtime_picosec RoceSrc::_rto_high = 0;
 RoceSrc::rx_mode_t RoceSrc::_rx_mode = RoceSrc::RX_GBN;
 RoceSrc::transport_semantics_t RoceSrc::_transport_semantics =
-    RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED;
+    RoceSrc::TRANSPORT_SACK;
 uint32_t RoceSrc::_sack_bitmap_bits = ROCE_SACK_BITMAP_BITS_DEFAULT;
 simtime_picosec RoceSrc::_ooo_tolerance = timeFromUs(15.0);
 uint32_t RoceSrc::_ooo_window_pkts = 32;
 simtime_picosec RoceSrc::_nack_interval = timeFromUs(4.0);
 RoceSrc::lb_mode_t RoceSrc::_lb_mode = RoceSrc::LB_ECMP;
+bool RoceSrc::_packet_spraying_receiver = false;
 uint32_t RoceSrc::_path_entropy_size = 256;
 uint32_t RoceSrc::_nmrc_ev_seed = 1;
 RoceSrc::nmrc_endpoint_policy_t RoceSrc::_nmrc_endpoint_policy =
@@ -93,9 +96,11 @@ RoceSrc::nmrc_all_cooling_policy_t RoceSrc::_nmrc_all_cooling_policy =
     RoceSrc::NMRC_ALL_COOLING_EARLIEST;
 uint32_t RoceSrc::_reps_buffer_size = 8;
 uint32_t RoceSrc::_reps_warmup_pkts = 0;
+bool RoceSrc::_reps_trimming_enabled = false;
 // REPS stores a 16-bit entropy value (e.g. UDP source port) and relies on
 // the fabric ECMP hash to map that value to one of the physical paths.
 static const uint32_t REPS_EV_SPACE = 1u << 16;
+static const uint32_t MPRDMA_VP_SPACE = 1u << 16;
 uint32_t RoceSrc::_hosts_per_tor = 1;
 uint32_t RoceSrc::_conga_uplinks = 1;
 std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t> >
@@ -108,22 +113,34 @@ uint32_t RoceSrc::_mrc_probe_success_threshold = 3;
 simtime_picosec RoceSrc::_conweave_rtt_threshold = timeFromUs(16.0);
 simtime_picosec RoceSrc::_conweave_min_reroute_gap = timeFromUs(4.0);
 uint32_t RoceSrc::_ndp_initial_window = 256;
-RoceSrc::cc_mode_t RoceSrc::_cc_mode = RoceSrc::CC_DCTCP_VARIANT;
+RoceSrc::cc_mode_t RoceSrc::_default_cc_mode = RoceSrc::CC_DCTCP_VARIANT;
 RoceSrc::trim_recovery_mode_t RoceSrc::_trim_recovery_mode =
     RoceSrc::TRIM_RECOVERY_EXACT_PSN;
 uint32_t RoceSrc::_cc_initial_cwnd_pkts = 100;
 uint32_t RoceSrc::_cc_min_cwnd_pkts = 1;
 uint32_t RoceSrc::_cc_max_cwnd_pkts = 0;
 double RoceSrc::_dcqcn_g = 1.0 / 256.0;
-double RoceSrc::_dcqcn_initial_alpha = 0.6;
-linkspeed_bps RoceSrc::_dcqcn_ai_rate = 4000000000ULL;
-linkspeed_bps RoceSrc::_dcqcn_min_rate = 80000000000ULL;
-mem_b RoceSrc::_dcqcn_byte_counter = 1400000;
-uint32_t RoceSrc::_dcqcn_fast_recovery_steps = 5;
-simtime_picosec RoceSrc::_dcqcn_alpha_interval = timeFromUs(28.0);
-simtime_picosec RoceSrc::_dcqcn_rate_increase_interval = timeFromUs(28.0);
-simtime_picosec RoceSrc::_dcqcn_cnp_interval = timeFromUs(16.8);
+double RoceSrc::_dcqcn_initial_alpha = 1.0;
+linkspeed_bps RoceSrc::_dcqcn_ai_rate = 160000000ULL;
+linkspeed_bps RoceSrc::_dcqcn_hai_rate = 400000000ULL;
+linkspeed_bps RoceSrc::_dcqcn_min_rate = 100000000ULL;
+mem_b RoceSrc::_dcqcn_byte_counter = 0; // NS3 mlx recovery is timer-driven
+uint32_t RoceSrc::_dcqcn_fast_recovery_steps = 1;
+simtime_picosec RoceSrc::_dcqcn_alpha_interval = timeFromUs(1.0);
+simtime_picosec RoceSrc::_dcqcn_decrease_interval = timeFromUs(4.0);
+simtime_picosec RoceSrc::_dcqcn_rate_increase_interval = timeFromUs(300.0);
+simtime_picosec RoceSrc::_dcqcn_cnp_interval = 0; // not a rate-decrease timer
 RoceSrc::dcqcn_nack_reaction_t RoceSrc::_dcqcn_nack_reaction = RoceSrc::DCQCN_NACK_AS_CNP;
+simtime_picosec RoceSrc::_nscc_target_qdelay = timeFromUs(5.0);
+simtime_picosec RoceSrc::_nscc_reference_rtt = timeFromUs(12.0);
+double RoceSrc::_nscc_gamma = 0.8;
+uint64_t RoceSrc::_nscc_diag_proportional = 0;
+uint64_t RoceSrc::_nscc_diag_fair = 0;
+uint64_t RoceSrc::_nscc_diag_fast = 0;
+uint64_t RoceSrc::_nscc_diag_md = 0;
+uint64_t RoceSrc::_nscc_diag_quick = 0;
+double RoceSrc::_nscc_diag_min_cwnd_bytes = 0;
+double RoceSrc::_nscc_diag_max_cwnd_bytes = 0;
 std::map<std::pair<uint32_t, uint32_t>, RoceSrc::SharedWeightedProfile>
     RoceSrc::_stor_shared_profiles;
 std::map<std::pair<uint32_t, uint32_t>, RoceSrc::SharedWeightedProfile>
@@ -166,14 +183,41 @@ void RoceSrc::printDcqcnConfiguration(std::ostream& out) {
         << " g=" << _dcqcn_g
         << " initial_alpha=" << _dcqcn_initial_alpha
         << " ai_mbps=" << ((double)_dcqcn_ai_rate / 1000000.0)
+        << " hai_mbps=" << ((double)_dcqcn_hai_rate / 1000000.0)
         << " min_rate_mbps=" << ((double)_dcqcn_min_rate / 1000000.0)
         << " alpha_us=" << timeAsUs(_dcqcn_alpha_interval)
+        << " decrease_us=" << timeAsUs(_dcqcn_decrease_interval)
         << " rate_us=" << timeAsUs(_dcqcn_rate_increase_interval)
         << " cnp_us=" << timeAsUs(_dcqcn_cnp_interval)
         << " byte_counter=" << _dcqcn_byte_counter
         << " fast_recovery_steps=" << _dcqcn_fast_recovery_steps
         << " nack_reaction=" << nack_reaction
         << std::endl;
+}
+
+void RoceSrc::printNsccConfiguration(std::ostream& out) {
+    out << "NSCC effective config"
+        << " target_qdelay_us=" << timeAsUs(_nscc_target_qdelay)
+        << " reference_rtt_us=" << timeAsUs(_nscc_reference_rtt)
+        << " gamma=" << _nscc_gamma << std::endl;
+}
+
+void RoceSrc::printNsccDiag(std::ostream& out) {
+    out << "NsccDiag proportional=" << _nscc_diag_proportional
+        << " fair=" << _nscc_diag_fair
+        << " fast=" << _nscc_diag_fast
+        << " multiplicative_decrease=" << _nscc_diag_md
+        << " quick_adapt=" << _nscc_diag_quick
+        << " min_cwnd_bytes=" << _nscc_diag_min_cwnd_bytes
+        << " max_cwnd_bytes=" << _nscc_diag_max_cwnd_bytes << std::endl;
+}
+
+RoceSrc::NsccDiag RoceSrc::nsccDiag() const {
+    NsccDiag d = {_nscc_inflight_bytes, _nscc_cwnd_bytes, _base_rtt,
+                  _nscc_proportional_increases, _nscc_fair_increases,
+                  _nscc_fast_increases, _nscc_multiplicative_decreases,
+                  _nscc_quick_adapts};
+    return d;
 }
 
 const char* RoceSrc::netawareWrrModeName() {
@@ -297,9 +341,11 @@ void RoceSrc::flushPathSelectionTimeline() {
 }
 
 RoceSrc::RoceSrc(RoceLogger* logger, TrafficLogger* pktlogger, EventList &eventlist, linkspeed_bps rate)
-    : BaseQueue(rate,eventlist,NULL), _flow(pktlogger), _logger(logger)
+    : BaseQueue(rate,eventlist,NULL), _flow(pktlogger), _logger(logger),
+      _cc_mode(_default_cc_mode), _dcqcn_timer(*this, eventlist)
 {
     _flow_lb_mode = _lb_mode;
+    _flow_packet_spraying = _packet_spraying_receiver;
     _mss = Packet::data_packet_size();
     _end_trigger = NULL;
 
@@ -433,6 +479,8 @@ RoceSrc::RoceSrc(RoceLogger* logger, TrafficLogger* pktlogger, EventList &eventl
 
     _sink = 0;
     _done = false;
+    _dcqcn_timer_pending = false;
+    _dcqcn_timer_time = 0;
 
     _rtt = 0;
     _rto = timeFromMs(20);
@@ -445,23 +493,18 @@ RoceSrc::RoceSrc(RoceLogger* logger, TrafficLogger* pktlogger, EventList &eventl
 
     _pathid = random()%256;
     _mprdma_last_vp = _pathid;
+    _mprdma_selected_vp = _pathid % MPRDMA_VP_SPACE;
     _mprdma_snd_ooh = 0;
     _mprdma_ool_delta_pkts = 32;
     _mprdma_send_count = 0;
     _mprdma_last_probe = 0;
+    _mprdma_burst_deadline = timeInf;
     _mprdma_ack_valid = false;
-    _mprdma_pruned.clear();
-    _mprdma_seq_vp.clear();
+    _mprdma_timeout_recovery = false;
     _mprdma_ack_clock.clear();
     _conga_flowlet_path = UINT32_MAX;
     _conga_last_send = timeInf;
-    _reps_head = 0;
-    _reps_valid_count = 0;
-    _reps_explore_remaining = 0;
-    _reps_current_ev = random() % REPS_EV_SPACE;
-    _reps_selected_ev = _reps_current_ev;
-    _reps_freezing = false;
-    _reps_freezing_until = 0;
+    _reps_selected_ev = random() % REPS_EV_SPACE;
     reset_reps_buffer();
     _ndp_cursor = 0;
     _ndp_pull_credit = 0;
@@ -490,12 +533,13 @@ RoceSrc::RoceSrc(RoceLogger* logger, TrafficLogger* pktlogger, EventList &eventl
     reset_sack_recovery_state();
     reset_congestion_control();
     _mprdma_last_vp = _pathid;
+    _mprdma_selected_vp = _pathid % MPRDMA_VP_SPACE;
     _mprdma_snd_ooh = 0;
     _mprdma_send_count = 0;
     _mprdma_last_probe = 0;
+    _mprdma_burst_deadline = timeInf;
     _mprdma_ack_valid = false;
-    _mprdma_pruned.clear();
-    _mprdma_seq_vp.clear();
+    _mprdma_timeout_recovery = false;
     _mprdma_ack_clock.clear();
     _conga_flowlet_path = UINT32_MAX;
     _conga_last_send = timeInf;
@@ -512,6 +556,8 @@ RoceSrc::RoceSrc(RoceLogger* logger, TrafficLogger* pktlogger, EventList &eventl
     _send_event_time = 0;
     _send_event_handle = EventList::nullHandle();
     _send_event_pending = false;
+    _nic = NULL;
+    _mprdma_base_rtt = timeFromUs(1.0);
     _rtx_timeout = timeInf;
     update_packet_spacing();
 }
@@ -528,10 +574,29 @@ void RoceSrc::set_traffic_logger(TrafficLogger* pktlogger) {
     _flow.set_logger(pktlogger);
 }
 
+RoceSrc::FlowStateDiag RoceSrc::flowStateForDiag() const {
+    FlowStateDiag state;
+    state.started = _flow_started;
+    state.done = _done;
+    state.paused = _state_send == PAUSED;
+    state.send_pending = _send_event_pending;
+    state.retransmit_pending = has_retransmit_work();
+    state.highest_sent = _highest_sent;
+    state.last_acked = _last_acked;
+    state.flow_size = _flow_size;
+    state.cwnd_pkts = _cc_cwnd_pkts;
+    state.rtx_timeout = _rtx_timeout;
+    return state;
+}
+
 void RoceSrc::schedule_send(simtime_picosec when) {
     if (_done)
         return;
     assert(when >= eventlist().now());
+    if (_nic && _flow_started) {
+        _nic->wake(when);
+        return;
+    }
 
     if (_send_event_pending) {
         if (when >= _send_event_time)
@@ -567,7 +632,26 @@ void RoceSrc::update_packet_spacing() {
 
 void RoceSrc::reset_congestion_control() {
     _cc_cwnd_pkts = _cc_initial_cwnd_pkts ? _cc_initial_cwnd_pkts : 1;
+    _mprdma_initial = (uint32_t)_cc_cwnd_pkts;
+    _mprdma_outstanding.clear();
+    _mprdma_confirmed.clear();
     _cc_inflate_pkts = 0;
+    _nscc_cwnd_bytes = _cc_cwnd_pkts * _mss;
+    _nscc_inflight_bytes = 0;
+    _nscc_accumulated_increase_bytes = 0;
+    _nscc_received_bytes = 0;
+    _nscc_epoch_received_bytes = 0;
+    _nscc_epoch_start = eventlist().now();
+    _nscc_last_decrease = 0;
+    _nscc_fast_increase = false;
+    _nscc_fast_increase_count = 0;
+    _nscc_avg_qdelay = 0;
+    _nscc_last_adjust = eventlist().now();
+    _nscc_proportional_increases = 0;
+    _nscc_fair_increases = 0;
+    _nscc_fast_increases = 0;
+    _nscc_multiplicative_decreases = 0;
+    _nscc_quick_adapts = 0;
     _bounded_inflight_pkts = 0;
     _bounded_unique_acks = 0;
     _bounded_recovery_inflight_bytes = 0;
@@ -589,11 +673,24 @@ void RoceSrc::reset_congestion_control() {
     _dcqcn_recovery_count = 0;
     _dcqcn_seen_cnp = false;
     _dcqcn_marked_since_alpha = false;
+    _dcqcn_decrease_cnp_arrived = false;
+    _dcqcn_next_decrease = timeInf;
     _dcqcn_last_cnp = 0;
-    _dcqcn_next_alpha_update = eventlist().now() + _dcqcn_alpha_interval;
-    _dcqcn_next_rate_increase = eventlist().now() + _dcqcn_rate_increase_interval;
+    _dcqcn_next_alpha_update = timeInf;
+    _dcqcn_next_rate_increase = timeInf;
     clamp_dcqcn_rate();
     update_packet_spacing();
+    arm_dcqcn_timer();
+    if (mrc_nscc_enabled()) {
+        _mrc_nscc.configure(_mrc_network_rtt, _bitrate, _nscc_target_qdelay,
+                            _mss, _cc_initial_cwnd_pkts * _mss,
+                            eventlist().now(), _mss + RocePacket::ACKSIZE);
+        const auto& experiment=MrcGlbExperiment::instance();
+        if(experiment.enabled() && experiment.qa_no_cut && !background_traffic() &&
+           (!experiment.qa_flow || experiment.qa_flow==_flow.flow_id()))
+            _mrc_nscc.diagnosticQaNoCut(true,experiment.qa_time);
+        sync_mrc_nscc_state();
+    }
 }
 
 void RoceSrc::reset_rtx_timeout() {
@@ -601,11 +698,18 @@ void RoceSrc::reset_rtx_timeout() {
         _rtx_timeout = timeInf;
         return;
     }
+    // MRC's oldest-hole recovery must not be renewed by selective ACKs or
+    // repeated failures above that hole. Other transports retain their timer.
+    if (mrc_reliable_sender()) {
+        if (_rtx_timeout != timeInf && _last_acked <= _mrc_recovery_cack)
+            return;
+        _mrc_recovery_cack = _last_acked;
+    }
     _rtx_timeout = eventlist().now() + current_rto_interval();
 }
 
 simtime_picosec RoceSrc::current_rto_interval() const {
-    if (_rx_mode == RX_SP_RETX_QUEUE && _rto_high) {
+    if (selectiveReceiveMode() && _rto_high) {
         if (_highest_sent > _last_acked && _highest_sent - _last_acked > 3 * _mss)
             return _rto_high;
         return _min_rto;
@@ -624,8 +728,10 @@ void RoceSrc::clamp_congestion_window() {
 double RoceSrc::congestion_window_available() const {
     if (_cc_mode == CC_NONE)
         return 1.0;
+    if (_flow_lb_mode == LB_MPRDMA)
+        return _cc_cwnd_pkts - _mprdma_outstanding.size();
 
-    if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED)
+    if (_transport_semantics == TRANSPORT_SACK)
         return _cc_cwnd_pkts - (double)_bounded_inflight_pkts;
 
     double outstanding_pkts = 0;
@@ -635,7 +741,7 @@ double RoceSrc::congestion_window_available() const {
     if (_cc_mode == CC_DCQCN)
         return _cc_cwnd_pkts - outstanding_pkts;
 
-    return _cc_cwnd_pkts + _cc_inflate_pkts - outstanding_pkts;
+    return _cc_cwnd_pkts - outstanding_pkts;
 }
 
 void RoceSrc::trace_cc_state(const char* event,
@@ -669,7 +775,18 @@ void RoceSrc::trace_cc_state(const char* event,
          << " inflate=" << _cc_inflate_pkts
          << " awnd=" << congestion_window_available()
          << " rtx_queue=" << _rtx_queue.size()
-         << endl;
+         ;
+    if (mrc_reliable_sender()) {
+        cout << " mrc_inflight=" << _bounded_inflight_pkts
+             << " lowest_unacked=" << (_last_acked + 1)
+             << " cack=" << _last_acked
+             << " psn_range_pkts=" << mrc_send_range_pkts()
+             << " wire_psn=" << (((seqno ? seqno - 1 : 0) / _mss) & 0xffffff)
+             << " rtx_first=" << (_rtx_queue.empty() ? 0 : *_rtx_queue.contents().begin())
+             << " rto_deadline_us=" << timeAsUs(_rtx_timeout)
+             << " oor_nacks=" << _mrc_oor_nacks;
+    }
+    cout << endl;
 }
 
 bool RoceSrc::congestion_window_allows_send() const {
@@ -678,7 +795,296 @@ bool RoceSrc::congestion_window_allows_send() const {
     return congestion_window_available() >= 1.0;
 }
 
-void RoceSrc::update_congestion_control_on_ack(const RoceAck& ack, double newly_acked_pkts) {
+bool RoceSrc::mprdma_new_send_allowed() const {
+    if (_flow_lb_mode != LB_MPRDMA)
+        return true;
+    if (_mprdma_initial || has_retransmit_work())
+        return true;
+    if (_mprdma_timeout_recovery)
+        return true;
+    if (!_mprdma_ack_clock.empty())
+        return true;
+    return _mprdma_burst_deadline != timeInf &&
+        eventlist().now() >= _mprdma_burst_deadline;
+}
+
+int64_t RoceSrc::mprdma_available_window() const {
+    return (int64_t)floor(_cc_cwnd_pkts) -
+        (int64_t)_mprdma_outstanding.size() -
+        (int64_t)_mprdma_ack_clock.size();
+}
+
+void RoceSrc::sync_nscc_window() {
+    const double min_bytes = (_cc_min_cwnd_pkts ? _cc_min_cwnd_pkts : 1) * _mss;
+    const double max_bytes = _cc_max_cwnd_pkts ? _cc_max_cwnd_pkts * _mss : 0;
+    if (_nscc_cwnd_bytes < min_bytes) _nscc_cwnd_bytes = min_bytes;
+    if (max_bytes && _nscc_cwnd_bytes > max_bytes) _nscc_cwnd_bytes = max_bytes;
+    _cc_cwnd_pkts = _nscc_cwnd_bytes / _mss;
+    clamp_congestion_window();
+    _nscc_cwnd_bytes = _cc_cwnd_pkts * _mss;
+    if (!_nscc_diag_min_cwnd_bytes ||
+        _nscc_cwnd_bytes < _nscc_diag_min_cwnd_bytes)
+        _nscc_diag_min_cwnd_bytes = _nscc_cwnd_bytes;
+    if (_nscc_cwnd_bytes > _nscc_diag_max_cwnd_bytes)
+        _nscc_diag_max_cwnd_bytes = _nscc_cwnd_bytes;
+}
+
+void RoceSrc::sync_mrc_nscc_state() {
+    const auto counts = _mrc_nscc.counters();
+    _nscc_diag_proportional += counts.proportional - _nscc_proportional_increases;
+    _nscc_diag_fair += counts.fair - _nscc_fair_increases;
+    _nscc_diag_fast += counts.fast - _nscc_fast_increases;
+    _nscc_diag_md += counts.multiplicative - _nscc_multiplicative_decreases;
+    _nscc_diag_quick += counts.quick - _nscc_quick_adapts;
+    _nscc_proportional_increases = counts.proportional;
+    _nscc_fair_increases = counts.fair;
+    _nscc_fast_increases = counts.fast;
+    _nscc_multiplicative_decreases = counts.multiplicative;
+    _nscc_quick_adapts = counts.quick;
+    _nscc_cwnd_bytes = _mrc_nscc.cwndBytes();
+    _cc_cwnd_pkts = _nscc_cwnd_bytes / _mss;
+    _nscc_inflight_bytes = _mrc_nscc.inflightBytes();
+    _nscc_received_bytes = _mrc_nscc.receivedBytes();
+    _nscc_epoch_received_bytes = _mrc_nscc.epoch().achievedBytes;
+    if (!_nscc_diag_min_cwnd_bytes || _nscc_cwnd_bytes < _nscc_diag_min_cwnd_bytes)
+        _nscc_diag_min_cwnd_bytes = _nscc_cwnd_bytes;
+    _nscc_diag_max_cwnd_bytes = std::max(_nscc_diag_max_cwnd_bytes, _nscc_cwnd_bytes);
+}
+
+RoceSrc::ConflictNsccScope::~ConflictNsccScope() {
+    if (!src.conflictSelected() && !src.a2aObserved()) return;
+    const MrcNscc& after=src._mrc_nscc;
+    auto a=before.counters(), b=after.counters();
+    if(src.a2aObserved()) {
+        src._a2a.model(src.eventlist().now(),after.lastQa(),b.quick!=a.quick,b.multiplicative-a.multiplicative,after.cwndBytes(),after.maxCwndBytes());
+        if(b.quick!=a.quick && src._a2a.last_qa.time==after.lastQa().time) {
+            src._a2a.psn=src._conflict_feedback_psn;src._a2a.ev=src._a2a_feedback_ev;
+            src._a2a.path=src._a2a_feedback_path;src._a2a.feedback_ts=src._a2a_feedback_ts;
+            src._a2a.cack=src._a2a_feedback_cack;
+            if(string(kind)!="ack") {src._a2a.ev=src._a2a.path=UINT32_MAX;src._a2a.feedback_ts=0;}
+        }
+    }
+    if(!src.conflictSelected())return;
+    if(b.quick!=a.quick && getenv("HTSIM_CONFLICT_QA_AUDIT") &&
+       string(getenv("HTSIM_CONFLICT_QA_AUDIT"))=="1") {
+        auto q=after.lastQa();
+        cout<<"ConflictQa flow_id="<<src._flow.flow_id()<<" ts_ps="<<q.time
+            <<" ordinal="<<b.quick<<" epoch_start_ps="<<q.start<<" epoch_end_ps="<<q.end
+            <<" raw_achieved="<<q.rawAchieved<<" achieved="<<q.achieved<<" low_gate="<<q.gate
+            <<" inflight="<<q.inflight<<" old_ignore="<<q.ignoreBytes<<" old_ignored="<<q.ignoredBytes
+            <<" trigger="<<q.trigger<<" loss="<<q.loss<<" skip="<<q.skip
+            <<" delay_ps="<<q.delay<<" delay_high="<<q.delayHigh<<" stale_epoch="<<q.staleEpoch
+            <<" before="<<q.before<<" candidate="<<q.candidate<<" after="<<q.after
+            <<" would_shrink="<<q.wouldShrink<<" actual_shrink="<<q.actualShrink
+            <<" intervened="<<q.intervened<<endl;
+    }
+    cout << "ConflictNscc flow_id=" << src._flow.flow_id() << " ts_ps=" << src.eventlist().now()
+         << " bytePSN=" << src._conflict_feedback_psn << " raw_rtt_ps=" << src._conflict_raw_rtt
+         << " ECN=" << src._conflict_ecn
+         << " raw_qdelay_ps=" << (src._conflict_raw_rtt>after.baseRtt()?src._conflict_raw_rtt-after.baseRtt():0)
+         << " call=" << kind << " cwnd_before=" << before.cwndBytes() << " cwnd_after=" << after.cwndBytes()
+         << " inflight_before=" << before.inflightBytes() << " inflight_after=" << after.inflightBytes()
+         << " base_rtt_ps=" << after.baseRtt() << " smooth_qdelay_before_ps=" << before.averageDelay()
+         << " smooth_qdelay_after_ps=" << after.averageDelay()
+         << " unique_bytes=" << after.receivedBytes()-before.receivedBytes()
+         << " MD=" << b.multiplicative-a.multiplicative << " QA=" << b.quick-a.quick
+         << " FI=" << b.fast-a.fast << " fair=" << b.fair-a.fair
+         << " proportional=" << b.proportional-a.proportional << " adjustment=" << b.adjustments-a.adjustments;
+    if(DualLoopAudit::enabled())cout<<" fast_before="<<before.diagnosticFastActive()<<" fast_after="<<after.diagnosticFastActive()
+        <<" fast_bytes_before="<<before.diagnosticFastBytes()<<" fast_bytes_after="<<after.diagnosticFastBytes()
+        <<" ignore_before="<<before.diagnosticIgnorePending()<<" ignore_after="<<after.diagnosticIgnorePending();
+    cout<<endl;
+}
+
+void RoceSrc::conflictNicState(bool paused, bool busy) {
+    _conflict_nic_paused=paused; _conflict_nic_busy=busy;
+    conflictWaitUpdate();
+}
+void RoceSrc::a2aFinish() {
+    conflictWaitUpdate();
+    if(_nic && (conflictSelected() || A2aQaAudit::enabled()))_nic->observeClient(*this,false);
+    if(!A2aQaAudit::enabled() || !_a2a.active)return;
+    _a2a.finish(eventlist().now());
+    std::ostringstream o;o.precision(17);
+    o<<"A2aFlow flow_id="<<flow_id()<<" src="<<_srcaddr<<" dst="<<_dstaddr
+        <<" background="<<background_traffic()<<" start_ps="<<_a2a.start_ps<<" finish_ps="<<_a2a.end_ps
+        <<" size="<<_flow_size<<" qa="<<_a2a.qa_count<<" md="<<_a2a.md_count<<" cut_bytes="<<_a2a.cut_bytes
+        <<" qa_post_other_data_ps="<<_a2a.post_other_data_ps
+        <<" qa_post_MD="<<_a2a.post_md_mixed
+        <<" masks=";for(auto n:_a2a.masks)o<<n<<',';
+    o<<" post_masks=";for(auto n:_a2a.post)o<<n<<',';
+    o<<'\n';
+    if(_a2a.qa_count) {
+        auto q=_a2a.last_qa;
+        o<<"A2aLastQa flow_id="<<flow_id()<<" src="<<_srcaddr<<" dst="<<_dstaddr<<" time_ps="<<q.time
+            <<" psn="<<_a2a.psn<<" EV="<<_a2a.ev<<" stable_index="<<(_a2a.ev==UINT32_MAX?UINT32_MAX:_a2a.ev%_path_entropy_size)
+            <<" actual_index="<<_a2a.path<<" echoed_ts_ps="<<_a2a.feedback_ts<<" cack="<<_a2a.cack
+            <<" epoch_start_ps="<<q.start<<" epoch_end_ps="<<q.end<<" achieved="<<q.achieved<<" raw_achieved="<<q.rawAchieved
+            <<" gate="<<q.gate<<" trigger="<<q.trigger<<" loss="<<q.loss<<" delay_ps="<<q.delay
+            <<" before="<<q.before<<" candidate="<<q.candidate<<" after="<<q.after<<" inflight="<<q.inflight
+            <<" actual_shrink="<<q.actualShrink<<" would_shrink="<<q.wouldShrink
+            <<" psn_release_ps="<<_a2a.psn_release<<" source_pfc_release_ps="<<_a2a.pfc_release
+            <<" first_cwnd_idle_ps="<<_a2a.first_cwnd_idle<<" last_cwnd_idle_ps="<<_a2a.last_cwnd_idle
+            <<" masks=";for(auto n:_a2a.last_post)o<<n<<',';
+        o<<" attempt=unknown_from_feedback qa_event_scope=last_would_shrink_per_QP\n";
+    }
+    cout<<o.str();
+}
+void RoceSrc::conflictWaitUpdate() {
+    if (!conflictSelected() && !a2aObserved()) return;
+    unsigned mask=0;
+    if (_flow_started && !_done) {
+        if (!congestion_window_allows_send()) mask|=1;
+        if (!mrc_psn_in_range(_highest_sent+1)) mask|=2;
+        if (_state_send==PAUSED || _conflict_nic_paused) mask|=4;
+        if (_conflict_nic_busy) mask|=8;
+        if (_flow_size && _highest_sent>=_flow_size) mask|=16;
+    }
+    if(a2aObserved())_a2a.transition(eventlist().now(),mask);
+    if(!conflictSelected())return;
+    _conflict_wait.transition(eventlist().now(),mask);
+    if (mask!=_conflict_last_mask) {
+        cout << "ConflictWaitTransition flow_id=" << _flow.flow_id()
+             << " ts_ps=" << eventlist().now() << " mask=" << mask
+             << " previous_mask=" << _conflict_last_mask << " cwnd_pkts=" << _cc_cwnd_pkts
+             << " inflight_pkts=" << _bounded_inflight_pkts << " highest_sent=" << _highest_sent
+             << " last_acked=" << _last_acked << endl;
+        _conflict_last_mask=mask;
+    }
+}
+void RoceSrc::dumpConflictAudit(std::ostream& out, uint64_t now) {
+    if (!conflictSelected() && !(A2aQaAudit::enabled() && flow_id()==1)) return;
+    conflictWaitUpdate(); _conflict_wait.finish(now);
+    auto c=_mrc_nscc.configuration();
+    out << "ConflictNsccConfig flow_id=" << _flow.flow_id() << " initialized=" << (c.networkRtt!=0)
+        << " network_rtt_ps=" << c.networkRtt << " base_rtt_ps=" << _mrc_nscc.baseRtt()
+        << " target_ps=" << c.target << " MSS=" << _mss << " wireMTU=" << c.wireMtu
+        << " alpha=" << c.alpha << " fair=" << c.fair << " gamma=" << c.gamma << " eta=" << c.eta
+        << " fastScale=" << c.fastScale << " smoothing=" << c.smoothing
+        << " initial_cwnd=" << c.initialCwnd << " min_cwnd=" << c.wireMtu
+        << " max_cwnd=" << _mrc_nscc.maxCwndBytes() << " reference_bound=" << c.referenceBound
+        << " fulfillment_bytes_strict_gt=" << uint64_t(8)*c.wireMtu
+        << " fulfillment_interval_ps=" << c.networkRtt << " fast_delay_strict_lt_ps=1000000"
+        << " qa_gate=" << unsigned(c.qaGate) << " qa_epoch_ps=" << _mrc_nscc.baseRtt()+c.target << endl;
+    if(!conflictSelected())return;
+    for(unsigned mask=0;mask<32;++mask)
+        out << "ConflictWait flow_id=" << _flow.flow_id() << " mask=" << mask
+            << " full_ps=" << _conflict_wait.duration(mask) << " common_0_1ms_ps=" << _conflict_wait.early(mask)
+            << " bits=cwnd:1,PSN:2,PFC:4,NICbusy:8,noapp:16 semantics=state_constraints_overlap"
+            << " nic_exact=" << (_nic!=nullptr) << endl;
+}
+
+void RoceSrc::nscc_on_ack(bool ecn, uint64_t newly_acked_bytes,
+                          simtime_picosec measured_rtt) {
+    if (mrc_nscc_enabled()) {
+        _conflict_raw_rtt=measured_rtt; _conflict_ecn=ecn;
+        ConflictNsccScope conflict(*this, measured_rtt ? "ack" : "receipt");
+        const uint64_t inflight = _transport_semantics == TRANSPORT_SACK ?
+            _bounded_inflight_pkts * _mss : _highest_sent - _last_acked;
+        if (measured_rtt)
+            _mrc_nscc.onAck(eventlist().now(), ecn, newly_acked_bytes, measured_rtt, inflight);
+        else
+            _mrc_nscc.onReceipt(eventlist().now(), newly_acked_bytes, inflight);
+        sync_mrc_nscc_state();
+        return;
+    }
+    if (newly_acked_bytes) {
+        _nscc_inflight_bytes -= (int64_t)newly_acked_bytes;
+        if (_nscc_inflight_bytes < 0) _nscc_inflight_bytes = 0;
+        _nscc_received_bytes += newly_acked_bytes;
+        _nscc_epoch_received_bytes += newly_acked_bytes;
+    }
+    if (!newly_acked_bytes || !measured_rtt) return;
+
+    simtime_picosec base = _base_rtt == timeInf ? measured_rtt : _base_rtt;
+    simtime_picosec qdelay = measured_rtt > base ? measured_rtt - base : 0;
+    const double target = (double)(_nscc_target_qdelay ? _nscc_target_qdelay : 1);
+    const bool high_delay = (double)qdelay > target;
+    const double acked = (double)newly_acked_bytes;
+    const double mss = (double)_mss;
+    _nscc_avg_qdelay = _nscc_avg_qdelay ?
+        (simtime_picosec)(0.0125 * qdelay + 0.9875 * _nscc_avg_qdelay) : qdelay;
+
+    if (ecn && high_delay) {
+        const double delay = (double)(_nscc_avg_qdelay ? _nscc_avg_qdelay : qdelay);
+        const double factor = std::max(1.0 - _nscc_gamma * (delay - target) / delay, 0.5);
+        const simtime_picosec guard = _base_rtt == timeInf ? measured_rtt : _base_rtt;
+        if (!_nscc_last_decrease || eventlist().now() > _nscc_last_decrease + guard) {
+            _nscc_cwnd_bytes *= factor;
+            _nscc_last_decrease = eventlist().now();
+            _nscc_multiplicative_decreases++;
+            _nscc_diag_md++;
+        }
+        _nscc_accumulated_increase_bytes = 0;
+        _nscc_fast_increase = false;
+        _nscc_fast_increase_count = 0;
+    } else if (ecn) {
+        _nscc_fast_increase = false; // low-delay marked quadrant holds
+        _nscc_fast_increase_count = 0;
+    } else if (high_delay) {
+        const double scale_a = (double)measured_rtt /
+            (double)std::max(_nscc_reference_rtt, (simtime_picosec)1);
+        const double fi = 5.0 * mss * scale_a;
+        _nscc_accumulated_increase_bytes += fi * acked;
+        _nscc_cwnd_bytes += _nscc_accumulated_increase_bytes /
+            std::max(_nscc_cwnd_bytes, mss);
+        _nscc_accumulated_increase_bytes = 0;
+        _nscc_fast_increase = false;
+        _nscc_fast_increase_count = 0;
+        _nscc_fair_increases++;
+        _nscc_diag_fair++;
+    } else {
+        const double network_rtt = (double)std::max(measured_rtt, (simtime_picosec)1);
+        const double reference_rtt = (double)std::max(_nscc_reference_rtt, (simtime_picosec)1);
+        const double scale_a = network_rtt / reference_rtt;
+        const double scale_b = target / reference_rtt;
+        const double alpha = 4.0 * mss * scale_a * scale_b / target;
+        _nscc_accumulated_increase_bytes +=
+            std::max(alpha * acked * (target - qdelay), 0.0);
+        _nscc_cwnd_bytes += _nscc_accumulated_increase_bytes /
+            std::max(_nscc_cwnd_bytes, mss);
+        _nscc_accumulated_increase_bytes = 0;
+        _nscc_proportional_increases++;
+        _nscc_diag_proportional++;
+        if (qdelay < timeFromUs(1.0)) {
+            _nscc_fast_increase_count += newly_acked_bytes;
+            if (_nscc_fast_increase_count > _nscc_cwnd_bytes ||
+                _nscc_fast_increase) {
+                _nscc_cwnd_bytes += acked * 0.25 * scale_a;
+                _nscc_fast_increase = true;
+                _nscc_fast_increases++;
+                _nscc_diag_fast++;
+            }
+        } else {
+            _nscc_fast_increase_count = 0;
+            _nscc_fast_increase = false;
+        }
+        if (eventlist().now() - _nscc_last_adjust >= measured_rtt) {
+            _nscc_cwnd_bytes += 0.15 * mss * scale_a;
+            _nscc_last_adjust = eventlist().now();
+        }
+    }
+    sync_nscc_window();
+}
+
+void RoceSrc::nscc_quick_adapt() {
+    const simtime_picosec guard = _base_rtt == timeInf ? _nscc_reference_rtt : _base_rtt;
+    if (_nscc_last_decrease && eventlist().now() < _nscc_last_decrease + guard)
+        return;
+    const double achieved = _nscc_epoch_received_bytes > 0 ?
+        (double)_nscc_epoch_received_bytes : _nscc_cwnd_bytes * 0.5;
+    _nscc_cwnd_bytes = std::max(achieved, (double)_mss);
+    _nscc_epoch_received_bytes = 0;
+    _nscc_epoch_start = eventlist().now();
+    _nscc_last_decrease = eventlist().now();
+    _nscc_fast_increase = false;
+    _nscc_quick_adapts++;
+    _nscc_diag_quick++;
+    sync_nscc_window();
+}
+
+void RoceSrc::update_congestion_control_on_ack(const RoceAck& ack, double newly_acked_pkts,
+                                               simtime_picosec measured_rtt) {
     if (_cc_mode == CC_NONE)
         return;
 
@@ -689,37 +1095,21 @@ void RoceSrc::update_congestion_control_on_ack(const RoceAck& ack, double newly_
         dcqcn_maybe_increase(newly_acked_pkts);
         return;
     }
+    if (_cc_mode == CC_NSCC) {
+        nscc_on_ack(ack.flags() & ECN_ECHO,
+                    (uint64_t)(newly_acked_pkts * _mss), measured_rtt);
+        return;
+    }
 
     if (ack.flags() & ECN_ECHO)
         _cc_cwnd_pkts -= 0.5;
-    else if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED) {
-        if (newly_acked_pkts > 0)
-            _cc_cwnd_pkts += newly_acked_pkts / _cc_cwnd_pkts;
-    } else {
-        _cc_cwnd_pkts += 1.0 / _cc_cwnd_pkts;
-    }
+    else if (newly_acked_pkts > 0)
+        _cc_cwnd_pkts += newly_acked_pkts / _cc_cwnd_pkts;
 
     clamp_congestion_window();
-
-    if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED)
-        return;
-
-    bool suppress_duplicate_inflate =
-        _cc_mode == CC_DCTCP_VARIANT_NODUP_OLD &&
-        ack.is_old_duplicate_ack();
-    if (suppress_duplicate_inflate)
-        _duplicate_ack_inflate_suppressed++;
-    else
-        _cc_inflate_pkts += 1.0;
-    if (newly_acked_pkts > 0) {
-        if (newly_acked_pkts >= _cc_inflate_pkts)
-            _cc_inflate_pkts = 0;
-        else
-            _cc_inflate_pkts -= newly_acked_pkts;
-    }
 }
 
-void RoceSrc::update_congestion_control_on_nack() {
+void RoceSrc::update_congestion_control_on_nack(bool congestion_loss) {
     if (_cc_mode == CC_NONE)
         return;
 
@@ -736,6 +1126,17 @@ void RoceSrc::update_congestion_control_on_nack() {
             clamp_dcqcn_rate();
             update_packet_spacing();
         }
+        return;
+    }
+    if (_cc_mode == CC_NSCC) {
+        if (mrc_nscc_enabled()) {
+            if (congestion_loss) {
+                ConflictNsccScope conflict(*this, _conflict_loss_kind);
+                _mrc_nscc.onLoss(eventlist().now(), _mss, _bounded_inflight_pkts * _mss);
+                sync_mrc_nscc_state();
+            }
+        } else if (congestion_loss)
+            nscc_quick_adapt();
         return;
     }
 
@@ -763,12 +1164,14 @@ void RoceSrc::clamp_dcqcn_rate() {
 }
 
 void RoceSrc::dcqcn_update_alpha_timer() {
-    if (!_dcqcn_alpha_interval)
+    if (!_dcqcn_alpha_interval || !_dcqcn_seen_cnp)
         return;
 
     simtime_picosec now = eventlist().now();
     while (now >= _dcqcn_next_alpha_update) {
-        if (!_dcqcn_marked_since_alpha)
+        if (_dcqcn_marked_since_alpha)
+            _dcqcn_alpha = (1.0 - _dcqcn_g) * _dcqcn_alpha + _dcqcn_g;
+        else
             _dcqcn_alpha *= (1.0 - _dcqcn_g);
         _dcqcn_marked_since_alpha = false;
         _dcqcn_next_alpha_update += _dcqcn_alpha_interval;
@@ -783,37 +1186,40 @@ void RoceSrc::dcqcn_on_cnp() {
     if (_dcqcn_seen_cnp && _dcqcn_cnp_interval && now - _dcqcn_last_cnp < _dcqcn_cnp_interval)
         return;
 
-    _dcqcn_target_rate = _dcqcn_current_rate;
-    double cut = 1.0 - _dcqcn_alpha / 2.0;
-    if (cut < 0.0)
-        cut = 0.0;
-    _dcqcn_current_rate *= cut;
-    _dcqcn_alpha = (1.0 - _dcqcn_g) * _dcqcn_alpha + _dcqcn_g;
-
-    _dcqcn_bytes_since_increase = 0;
-    _dcqcn_recovery_count = 0;
-    _dcqcn_seen_cnp = true;
+    _dcqcn_decrease_cnp_arrived = true;
+    if (!_dcqcn_seen_cnp) {
+        // NS3 cnp_received_mlx: first CNP initializes alpha but leaves the
+        // line rate unchanged (RateOnFirstCnp=1). Rate cuts are periodic.
+        _dcqcn_alpha = 1.0;
+        _dcqcn_marked_since_alpha = false;
+        _dcqcn_seen_cnp = true;
+        _dcqcn_next_alpha_update = now + _dcqcn_alpha_interval;
+        _dcqcn_next_decrease = now + _dcqcn_decrease_interval + timeFromNs(1.0);
+        _dcqcn_target_rate = _dcqcn_current_rate;
+    }
     _dcqcn_last_cnp = now;
-    _dcqcn_next_alpha_update = now + _dcqcn_alpha_interval;
-    _dcqcn_next_rate_increase = now + _dcqcn_rate_increase_interval;
 
     clamp_dcqcn_rate();
     update_packet_spacing();
+    arm_dcqcn_timer();
 }
 
 void RoceSrc::dcqcn_increase_rate() {
     if (_dcqcn_recovery_count < _dcqcn_fast_recovery_steps) {
         _dcqcn_current_rate = (_dcqcn_target_rate + _dcqcn_current_rate) / 2.0;
-        _dcqcn_recovery_count++;
     } else {
-        _dcqcn_target_rate += (double)_dcqcn_ai_rate;
+        _dcqcn_target_rate += (double)(_dcqcn_recovery_count == _dcqcn_fast_recovery_steps ?
+            _dcqcn_ai_rate : _dcqcn_hai_rate);
+        _dcqcn_target_rate = std::min(_dcqcn_target_rate, (double)_bitrate);
         _dcqcn_current_rate = (_dcqcn_target_rate + _dcqcn_current_rate) / 2.0;
     }
+    ++_dcqcn_recovery_count;
 
     clamp_dcqcn_rate();
 }
 
 void RoceSrc::dcqcn_maybe_increase(double newly_acked_pkts) {
+    if (!_dcqcn_seen_cnp) return;
     if (newly_acked_pkts > 0.0)
         _dcqcn_bytes_since_increase += (mem_b)(newly_acked_pkts * _mss);
 
@@ -822,7 +1228,8 @@ void RoceSrc::dcqcn_maybe_increase(double newly_acked_pkts) {
     uint32_t updates = 0;
 
     while (updates < 64) {
-        bool due_timer = _dcqcn_rate_increase_interval && now >= _dcqcn_next_rate_increase;
+        bool due_timer = _dcqcn_rate_increase_interval && _dcqcn_next_rate_increase != timeInf &&
+                         now >= _dcqcn_next_rate_increase;
         bool due_bytes = _dcqcn_byte_counter > 0 && _dcqcn_bytes_since_increase >= _dcqcn_byte_counter;
         if (!due_timer && !due_bytes)
             break;
@@ -839,6 +1246,64 @@ void RoceSrc::dcqcn_maybe_increase(double newly_acked_pkts) {
 
     if (changed)
         update_packet_spacing();
+}
+
+void RoceSrc::cancel_dcqcn_timer() {
+    if (!_dcqcn_timer_pending)
+        return;
+    // EventList drops timers beyond the configured simulation end time.
+    // The local pending bit can therefore be true even when no event was
+    // inserted; cancellation must tolerate that state.
+    EventList::cancelPendingSource(_dcqcn_timer);
+    _dcqcn_timer_pending = false;
+    _dcqcn_timer_time = 0;
+}
+
+void RoceSrc::arm_dcqcn_timer() {
+    if (_cc_mode != CC_DCQCN || !_flow_started || _done || !_dcqcn_seen_cnp)
+        return;
+    simtime_picosec when = timeInf;
+    if (_dcqcn_alpha_interval)
+        when = _dcqcn_next_alpha_update;
+    if (_dcqcn_decrease_interval && _dcqcn_next_decrease != timeInf &&
+        (when == timeInf || _dcqcn_next_decrease < when))
+        when = _dcqcn_next_decrease;
+    if (_dcqcn_rate_increase_interval && _dcqcn_next_rate_increase != timeInf &&
+        (when == timeInf || _dcqcn_next_rate_increase < when))
+        when = _dcqcn_next_rate_increase;
+    if (when == timeInf)
+        return;
+    if (_dcqcn_timer_pending && _dcqcn_timer_time == when)
+        return;
+    cancel_dcqcn_timer();
+    eventlist().sourceIsPending(_dcqcn_timer, when);
+    _dcqcn_timer_pending = true;
+    _dcqcn_timer_time = when;
+}
+
+void RoceSrc::dcqcn_timer_hook() {
+    _dcqcn_timer_pending = false;
+    _dcqcn_timer_time = 0;
+    if (_cc_mode != CC_DCQCN || !_flow_started || _done)
+        return;
+    dcqcn_update_alpha_timer();
+    if (_dcqcn_seen_cnp && _dcqcn_decrease_interval && _dcqcn_next_decrease != timeInf &&
+        eventlist().now() >= _dcqcn_next_decrease) {
+        if (_dcqcn_decrease_cnp_arrived) {
+            // NS3 CLAMP_TARGET_RATE=0 preserves target during phase zero.
+            if (_dcqcn_recovery_count != 0)
+                _dcqcn_target_rate = _dcqcn_current_rate;
+            _dcqcn_current_rate *= 1.0 - _dcqcn_alpha / 2.0;
+            _dcqcn_decrease_cnp_arrived = false;
+            _dcqcn_recovery_count = 0;
+            _dcqcn_bytes_since_increase = 0;
+            _dcqcn_next_rate_increase = eventlist().now() + _dcqcn_rate_increase_interval;
+            clamp_dcqcn_rate(); update_packet_spacing();
+        }
+        _dcqcn_next_decrease += _dcqcn_decrease_interval;
+    }
+    dcqcn_maybe_increase(0.0);
+    arm_dcqcn_timer();
 }
 
 void RoceSrc::log_me() {
@@ -950,6 +1415,9 @@ bool RoceSrc::bounded_queue_failure(RocePacket::seq_t psn,
         return false;
     }
 
+    // Observe the actual accepted retirement, including a reserve owner that
+    // differs from the cumulative hole which triggered an RTO.
+    _conflict_feedback_psn=psn;
     assert(_bounded_inflight_pkts > 0);
     _bounded_inflight_pkts--;
     it->second.counted_inflight = false;
@@ -1045,9 +1513,20 @@ uint64_t RoceSrc::bounded_process_sack(const RoceNack& nack) {
 }
 
 bool RoceSrc::has_retransmit_work() const {
-    if (_rx_mode != RX_SP_RETX_QUEUE || _rtx_queue.empty())
+    if (!selectiveReceiveMode() || _rtx_queue.empty())
         return false;
-    if (_transport_semantics != TRANSPORT_MRC_EXACT_BOUNDED ||
+    if (mrc_reliable_sender()) {
+        bool eligible = false;
+        for (auto psn : _rtx_queue.contents()) {
+            if (psn > _last_acked && psn <= _highest_sent &&
+                (!_flow_size || psn <= _flow_size) && mrc_psn_in_range(psn)) {
+                eligible = true;
+                break;
+            }
+        }
+        if (!eligible) return false;
+    }
+    if (_transport_semantics != TRANSPORT_SACK ||
         _cc_mode == CC_NONE) {
         return true;
     }
@@ -1098,6 +1577,7 @@ void RoceSrc::update_sack_rxtpsn(RocePacket::seq_t psn) {
 }
 
 void RoceSrc::startflow(){
+    NicAuditScope audit_scope(*this);
     cout << "startflow " << _flow._name << " at " << timeAsUs(eventlist().now()) << endl;
     _flow_started = true;
     _highest_sent = 0;
@@ -1122,6 +1602,9 @@ void RoceSrc::startflow(){
     _acked_packets = 0;
     _packets_sent = 0;
     _done = false;
+    if(A2aQaAudit::enabled())_a2a.start(eventlist().now(),flow_id());
+    _mrc_recovery_cack = 0;
+    _mrc_oor_nacks = 0;
     reset_mrc_flow_metrics();
     reset_congestion_control();
     if (_flow_lb_mode == LB_REPS)
@@ -1137,6 +1620,7 @@ void RoceSrc::startflow(){
         _ndp_paths_ready = false;
     }
     
+    if(_nic && (conflictSelected() || A2aQaAudit::enabled()))_nic->observeClient(*this,true);
     schedule_send_now();
 }
 
@@ -1147,6 +1631,8 @@ void RoceSrc::set_end_trigger(Trigger& end_trigger) {
 void RoceSrc::connect(Route* routeout, Route* routeback, RoceSink& sink, simtime_picosec starttime) {
     assert(routeout);
     _route = routeout;
+    _nic = routeout->size() ? dynamic_cast<RoceNicQueue*>(routeout->at(0)) : NULL;
+    if (_nic) _nic->addProducer(*this);
     
     _sink = &sink;
     _flow.set_id(get_id()); // identify the packet flow with the ROCE source that generated it
@@ -1166,11 +1652,44 @@ void RoceSrc::connect(Route* routeout, Route* routeback, RoceSink& sink, simtime
    for retransmission, but then waiting for a PULL to actually resend
    it.  However, sometimes the NACK has the PULL bit set, and then we
    resend immediately */
+void RoceSrc::mrc_finish_from_feedback() {
+    if (!mrc_reliable_sender() || _done || !_flow_size || _last_acked < _flow_size)
+        return;
+    cout << "Flow " << _name << " " << get_id() << " finished at "
+         << timeAsUs(eventlist().now()) << " total bytes " << _last_acked
+         << " bg traffic " << (background_traffic() ? 1 : 0)
+         << " flowid " << flow_id() << endl;
+    emit_mrc_flow_diag();
+    _done = true;
+    a2aFinish();
+    _rtx_timeout = timeInf;
+    if (_end_trigger) _end_trigger->activate();
+}
+
 void RoceSrc::processNack(const RoceNack& nack){
+    _a2a_feedback_ev=nack.has_mrc_ev()?nack.mrc_ev():UINT32_MAX;
+    _a2a_feedback_path=nack.pathid();_a2a_feedback_ts=0;_a2a_feedback_cack=nack.ackno();
+    _conflict_feedback_psn=nack.missing_psn(); _conflict_raw_rtt=0; _conflict_ecn=false;
+    if (conflictSelected()) {
+        auto it=_conflict_sent.find(nack.missing_psn());
+        cout << "ConflictFeedback flow_id=" << _flow.flow_id() << " kind=NACK ts_ps=" << eventlist().now()
+             << " ack_bytePSN=" << nack.ackno() << " missing_bytePSN=" << nack.missing_psn()
+             << " wire_attempt=" << (nack.has_attempt_id()?int(nack.attempt_id()):-1)
+             << " echoed_EV=" << nack.mrc_ev() << " echoed_path=" << nack.pathid()
+             << " originalEV=" << nack.mrc_ev()
+             << " latest_send_EV=" << (it==_conflict_sent.end()?UINT32_MAX:it->second.ev)
+             << " reason=" << int(nack.reason()) << " association=missing_packet_cumulative_receipt_ambiguous" << endl;
+    }
     RoceNack::seq_t ackno = nack.ackno();
     trace_cc_state("nack_pre", ackno, (int)nack.reason());
-    if (nack.reason() == RoceNack::LOSS || nack.reason() == RoceNack::TRIM)
-        detect_reps_failure();
+    // REPS freezing is failure mitigation. A TRIM explicitly identifies
+    // congestion loss and must remain in the CC/retransmission path without
+    // being treated as a failed route.
+    if (_flow_lb_mode == LB_REPS) {
+        ensure_reps_buffer();
+        _reps_lb->processEv_freezing(0, AuthorRepsLb::PATH_NACK,
+                                   eventlist().now(), _reps_warmup_pkts);
+    }
     if (nack.has_stor_feedback())
         _feedback_nacks_received++;
     switch (nack.reason()) {
@@ -1185,9 +1704,11 @@ void RoceSrc::processNack(const RoceNack& nack){
     case RoceNack::LOSS:
         _loss_nacks_received++;
         break;
+    case RoceNack::OVERFLOW:
+        if (mrc_reliable_sender()) ++_mrc_oor_nacks;
+        break;
     }
-    if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED &&
-        _rx_mode == RX_SP_RETX_QUEUE) {
+    if (_transport_semantics == TRANSPORT_SACK && selectiveReceiveMode()) {
         RocePacket::seq_t old_cack = _last_acked;
         if (ackno > _last_acked)
             _last_acked = ackno;
@@ -1214,6 +1735,26 @@ void RoceSrc::processNack(const RoceNack& nack){
                     _bounded_exact_trim_recoveries++;
                 process_nmrc_trim_feedback(nack, failure_accepted);
             }
+        } else if ((nack.reason() == RoceNack::LOSS ||
+                    nack.reason() == RoceNack::OVERFLOW) &&
+                   nack.has_missing_psn() &&
+                   (nack.missing_psn() - 1) % _mss == 0 &&
+                   nack.missing_psn() <= _highest_sent &&
+                   (!_flow_size || nack.missing_psn() <= _flow_size)) {
+            map<RocePacket::seq_t, BoundedPacketState>::const_iterator it =
+                _bounded_packets.find(nack.missing_psn());
+            if (it != _bounded_packets.end()) {
+                // Shared overflow NACKs do not echo the rejected attempt.
+                // MRC can disambiguate old copies with its reflected TX time.
+                const auto sent = _mrc_seq_sent_at.find(nack.missing_psn());
+                const bool stale_mrc = mrc_reliable_sender() &&
+                    sent != _mrc_seq_sent_at.end() && nack.ts() < sent->second;
+                if (!stale_mrc)
+                    failure_accepted = bounded_queue_failure(
+                        nack.missing_psn(), it->second.attempt_id);
+                if (failure_accepted)
+                    _bounded_sack_loss_recoveries++;
+            }
         } else {
             // An OOO NACK is emitted only after the receiver's tolerance or
             // distance window.  Recover the cumulative first hole, not every
@@ -1229,14 +1770,24 @@ void RoceSrc::processNack(const RoceNack& nack){
             }
         }
 
-        if (failure_accepted)
-            update_congestion_control_on_nack();
+        if (mrc_nscc_enabled()) {
+            const uint64_t inflight = _bounded_inflight_pkts * _mss;
+            ConflictNsccScope conflict(*this, failure_accepted && nack.reason()!=RoceNack::OVERFLOW ? "nack_loss" : "nack_receipt");
+            if (failure_accepted && nack.reason() != RoceNack::OVERFLOW)
+                _mrc_nscc.onLoss(eventlist().now(), _mss, inflight, newly_confirmed * _mss);
+            else
+                _mrc_nscc.onReceipt(eventlist().now(), newly_confirmed * _mss, inflight);
+            sync_mrc_nscc_state();
+        } else if (failure_accepted && nack.reason() != RoceNack::OVERFLOW)
+            update_congestion_control_on_nack(nack.reason() != RoceNack::OOO);
         update_stor(nack);
         update_mrc_on_nack(nack);
         if (feedback_made_progress || failure_accepted)
             reset_rtx_timeout();
-        if (_state_send == READY &&
-            (has_retransmit_work() || congestion_window_allows_send()))
+        mrc_finish_from_feedback();
+        if (!_done && _state_send == READY &&
+            ((has_retransmit_work() && mprdma_new_send_allowed()) ||
+             fresh_send_allowed()))
             schedule_send_now();
         trace_cc_state("nack_post", ackno, (int)nack.reason());
         return;
@@ -1250,7 +1801,7 @@ void RoceSrc::processNack(const RoceNack& nack){
             nack.missing_psn() <= _highest_sent &&
             (!_flow_size || nack.missing_psn() <= _flow_size);
     };
-    if (_rx_mode == RX_SP_RETX_QUEUE && ackno < _last_acked) {
+    if (selectiveReceiveMode() && ackno < _last_acked) {
         maybe_reset_sack_rxtpsn();
         if (exact_missing_psn_is_valid() &&
             !sack_seq_blocked_by_rxtpsn(nack.missing_psn())) {
@@ -1264,7 +1815,7 @@ void RoceSrc::processNack(const RoceNack& nack){
     if (ackno > _last_acked)
         _last_acked = ackno;
 
-    if (_rx_mode == RX_SP_RETX_QUEUE) {
+    if (selectiveReceiveMode()) {
         clean_retransmit_queue();
 
         RocePacket::seq_t first_missing = _last_acked + 1;
@@ -1356,7 +1907,7 @@ void RoceSrc::processNack(const RoceNack& nack){
         schedule_send_now();
     }
 
-    update_congestion_control_on_nack();
+    update_congestion_control_on_nack(nack.reason() != RoceNack::OOO);
     update_stor(nack);
     update_mrc_on_nack(nack);
     reset_rtx_timeout();
@@ -1366,7 +1917,8 @@ void RoceSrc::processNack(const RoceNack& nack){
             schedule_send_now();
     }
     if (_flow_lb_mode != LB_NDP && _state_send == READY &&
-        (has_retransmit_work() || congestion_window_allows_send()))
+        ((has_retransmit_work() && mprdma_new_send_allowed()) ||
+         fresh_send_allowed()))
         schedule_send_now();
     trace_cc_state("nack_post", ackno, (int)nack.reason());
 
@@ -1375,6 +1927,28 @@ void RoceSrc::processNack(const RoceNack& nack){
 
 /* Process an ACK.  Mostly just housekeeping*/
 void RoceSrc::processAck(const RoceAck& ack) {
+    _a2a_feedback_ev=ack.has_mrc_ev()?ack.mrc_ev():UINT32_MAX;
+    _a2a_feedback_path=ack.pathid();_a2a_feedback_ts=ack.ts();_a2a_feedback_cack=ack.ackno();
+    _conflict_feedback_psn=ack.has_delivered_psn()?ack.delivered_psn():0;
+    _conflict_raw_rtt=eventlist().now()>=ack.ts()?eventlist().now()-ack.ts():0;
+    _conflict_ecn=bool(ack.flags()&ECN_ECHO);
+    if (conflictSelected()) {
+        uint64_t psn=ack.has_delivered_psn()?ack.delivered_psn():0;
+        auto it=_conflict_history.find(std::make_pair(psn,ack.ts()));
+        uint64_t raw=eventlist().now()>=ack.ts()?eventlist().now()-ack.ts():0;
+        cout << "ConflictFeedback flow_id=" << _flow.flow_id() << " kind=ACK ts_ps=" << eventlist().now()
+             << " ack_bytePSN=" << ack.ackno() << " delivered_bytePSN=" << psn
+             << " echoed_ts_ps=" << ack.ts()
+             << " attempt=" << (it==_conflict_history.end()?-1:int(it->second.attempt))
+             << " attempt_association=" << (it!=_conflict_history.end()?"timestamp_match":"ambiguous")
+             << " echoed_EV=" << ack.mrc_ev() << " echoed_path=" << ack.pathid()
+             << " originalEV=" << ack.mrc_ev()
+             << " timestamp_matched_send_EV=" << (it==_conflict_history.end()?UINT32_MAX:it->second.ev)
+             << " raw_rtt_ps=" << raw << " base_rtt_before_ps=" << _mrc_nscc.baseRtt()
+             << " raw_qdelay_before_ps=" << (raw>_mrc_nscc.baseRtt()?raw-_mrc_nscc.baseRtt():0)
+             << " ECN=" << bool(ack.flags()&ECN_ECHO) << " cumulative_association=ambiguous"
+             << " actual_unique_bytes_in=ConflictNscc_same_flow_timestamp" << endl;
+    }
     RoceAck::seq_t ackno = ack.ackno();
     simtime_picosec ts = ack.ts();
     uint64_t old_last_acked = _last_acked;
@@ -1383,6 +1957,13 @@ void RoceSrc::processAck(const RoceAck& ack) {
 
     // Compute rtt.  This comes originally from TCP, and may not be optimal for ROCE */
     uint64_t m = eventlist().now()-ts;
+    if (_flow_lb_mode == LB_REPS) {
+        if (eventlist().now() > _reps_rtt_epoch) {
+            _reps_rtt_epoch = eventlist().now() + 2 * current_rto_interval();
+            _reps_rto_max_rtt = 0;
+        }
+        _reps_rto_max_rtt = std::max(_reps_rto_max_rtt, (simtime_picosec)m);
+    }
 
     if (m!=0){
         if (_rtt>0){
@@ -1419,7 +2000,7 @@ void RoceSrc::processAck(const RoceAck& ack) {
         newly_acked_pkts = ((double)(ackno - old_last_acked)) / _mss;
         reset_rtx_timeout();
     }
-    if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED) {
+    if (_transport_semantics == TRANSPORT_SACK) {
         uint64_t newly_confirmed = 0;
         if (ackno > old_last_acked) {
             RocePacket::seq_t first = old_last_acked + 1;
@@ -1429,6 +2010,8 @@ void RoceSrc::processAck(const RoceAck& ack) {
         if (ack.has_delivered_psn())
             newly_confirmed += bounded_mark_acked(ack.delivered_psn());
         newly_acked_pkts = (double)newly_confirmed;
+        if (newly_confirmed > 0)
+            reset_rtx_timeout();
     }
     if (_logger) _logger->logRoce(*this, RoceLogger::ROCE_RCV);
 
@@ -1448,13 +2031,18 @@ void RoceSrc::processAck(const RoceAck& ack) {
         }
     }
 
-    if (!ack.neutral_ecn())
-        update_congestion_control_on_ack(ack, newly_acked_pkts);
+    const bool fresh_mprdma_ack = _flow_lb_mode == LB_MPRDMA &&
+        ack.has_delivered_psn() &&
+        _mprdma_outstanding.count(ack.delivered_psn()) &&
+        !_mprdma_confirmed.count(ack.delivered_psn());
+    if (!ack.neutral_ecn() && (_flow_lb_mode != LB_MPRDMA || fresh_mprdma_ack))
+        update_congestion_control_on_ack(ack,
+            _flow_lb_mode == LB_MPRDMA ? 1.0 : newly_acked_pkts, m);
     trace_cc_state("ack_post", ackno, -1, ack.is_duplicate_ack(),
                    ack.is_old_duplicate_ack(), ack.flags() & ECN_ECHO,
                    newly_acked_pkts);
     update_reps(ack);
-    update_mprdma(ack);
+    update_mprdma(ack, newly_acked_pkts);
     update_conweave(ack, m);
     update_stor(ack);
     update_netaware(ack);
@@ -1465,7 +2053,8 @@ void RoceSrc::processAck(const RoceAck& ack) {
             schedule_send_now();
     }
     if (_flow_lb_mode != LB_NDP && !_done && _state_send == READY &&
-        (has_retransmit_work() || congestion_window_allows_send()))
+        ((has_retransmit_work() && mprdma_new_send_allowed()) ||
+         fresh_send_allowed()))
         schedule_send_now();
 
     if (_log_me)
@@ -1477,6 +2066,7 @@ void RoceSrc::processAck(const RoceAck& ack) {
              << " flowid " << flow_id() << endl;
         emit_mrc_flow_diag();
         _done = true;
+        a2aFinish();
         reset_nmrc_all_cooling_rr_episode();
         _rtx_timeout = timeInf;
         if (_end_trigger) {
@@ -1851,7 +2441,7 @@ void RoceSrc::record_path_selection(uint32_t selected_ev, uint32_t physical_path
 
 void RoceSrc::sample_reps_buffer_occupancy() {
     _reps_buffer_occupancy_samples++;
-    _reps_buffer_occupancy_hist[_reps_valid_count]++;
+    _reps_buffer_occupancy_hist[_reps_lb ? _reps_lb->buffer.getNumberFreshEntropies() : 0]++;
 }
 
 std::array<uint32_t, 5> RoceSrc::mrc_state_counts_for_diag() const {
@@ -2835,17 +3425,12 @@ void RoceSrc::reset_mrc_paths() {
 }
 
 uint32_t RoceSrc::mrc_logical_ev_count(uint32_t path_space) const {
-    return path_space == MRC_EV_COUNT ? MRC_EV_COUNT : 0;
+    return mrc_encoded_layout(path_space, MRC_EV_COUNT).active_evs;
 }
 
 void RoceSrc::init_mrc_paths(uint32_t path_space) {
     if (path_space == 0)
         path_space = 1;
-    if (path_space != MRC_EV_COUNT) {
-        cerr << "MRC requires exactly 64 paths; got "
-             << path_space << endl;
-        abort();
-    }
     uint32_t logical_count = mrc_logical_ev_count(path_space);
     if (_mrc_paths_ready && _mrc_evs.size() == logical_count &&
         _mrc_path_space == path_space)
@@ -2856,10 +3441,13 @@ void RoceSrc::init_mrc_paths(uint32_t path_space) {
     _mrc_seq_ev.clear();
 
     vector<uint32_t> ids = build_mrc_ev_order(logical_count);
+    const MrcEncodedLayout layout =
+        mrc_encoded_layout(path_space, MRC_EV_COUNT);
 
     for (uint32_t logical = 0; logical < logical_count; logical++) {
         _mrc_evs[logical].logical_ev = logical;
-        _mrc_evs[logical].physical_path = logical;
+        _mrc_evs[logical].physical_path =
+            mrc_encoded_path(logical, layout);
         _mrc_evs[logical].state = MRC_EV_GOOD;
         _mrc_evs[logical].probe_successes = 0;
         _mrc_evs[logical].retry_after = 0;
@@ -2868,7 +3456,7 @@ void RoceSrc::init_mrc_paths(uint32_t path_space) {
         _mrc_active.push_back(ids[logical]);
     }
 
-    _mrc_flow_metrics.active_evs = MRC_EV_COUNT;
+    _mrc_flow_metrics.active_evs = logical_count;
     _mrc_flow_metrics.initial_active.clear();
     _mrc_flow_metrics.initial_active.insert(
         _mrc_active.begin(), _mrc_active.end());
@@ -2907,6 +3495,11 @@ bool RoceSrc::mrc_mark_congested(uint32_t logical_ev,
         return false;
     }
     ev.state = MRC_EV_SKIP;
+    if (conflictSelected())
+        cout << "ConflictEvState flow_id=" << _flow.flow_id() << " ts_ps=" << eventlist().now()
+             << " EV=" << logical_ev << " old=" << unsigned(MRC_EV_GOOD)
+             << " new=" << unsigned(ev.state) << " cause="
+             << (signal==MRC_CONGESTION_ECN?"ECN":"TRIM") << endl;
     ev.skip_pending = true;
     ev.retry_after = 0;
     ev.probe_successes = 0;
@@ -2999,9 +3592,8 @@ RoceSrc::MrcChoice RoceSrc::choose_mrc_ev(uint32_t path_space) {
 
 RoceSrc::MrcChoice RoceSrc::choose_mrc_skip_ev(uint32_t path_space) {
     const uint32_t nominal_slots = (uint32_t)_mrc_active.size();
-    if (nominal_slots != 64) {
-        cerr << "canonical MRC selector expected 64 nominal slots; got "
-             << nominal_slots << endl;
+    if (!nominal_slots) {
+        cerr << "encoded MRC selector has no active EVs" << endl;
         abort();
     }
 
@@ -3021,6 +3613,11 @@ RoceSrc::MrcChoice RoceSrc::choose_mrc_skip_ev(uint32_t path_space) {
         if (!restored_skip && ev.state == MRC_EV_SKIP && ev.skip_pending) {
             ev.skip_pending = false;
             ev.state = MRC_EV_GOOD;
+            if (conflictSelected())
+                cout << "ConflictEvState flow_id=" << _flow.flow_id() << " ts_ps=" << eventlist().now()
+                     << " EV=" << logical_ev << " old=" << unsigned(MRC_EV_SKIP)
+                     << " new=" << unsigned(ev.state) << " cause=skip_consumed"
+                     << " rotation=" << _mrc_rotation << " slot=" << slot << endl;
             ev.awaiting_post_cooldown_feedback = true;
             _mrc_skip_opportunities_consumed++;
             restored_skip = true;
@@ -3293,89 +3890,49 @@ uint32_t RoceSrc::choose_path(Packet::PktPriority priority, bool retransmitted) 
 
     if (_flow_lb_mode == LB_REPS) {
         ensure_reps_buffer();
-        const uint32_t ev_space = REPS_EV_SPACE;
-        if (!retransmitted && _reps_explore_remaining > 0) {
-            _reps_explore_remaining--;
-            // Algorithm 2 refreshes the exploratory EV once per REPS buffer
-            // width; intervening packets retain the current EV.
-            if ((_reps_explore_remaining % _reps_buffer.size()) == 0)
-                _reps_current_ev = random() % ev_space;
-            _reps_selected_ev = _reps_current_ev;
-            // This value is only a route placeholder between the endpoint and
-            // its ToR. The source ToR hashes the packet's full tuple.
-            uint32_t path = _reps_selected_ev % path_space;
-            _reps_random_sends++;
-            record_path_selection(path, path);
-            sample_reps_buffer_occupancy();
-            return path;
-        }
-        if (_reps_valid_count > 0) {
-            uint32_t offset = (_reps_head + _reps_buffer.size() - _reps_valid_count) % _reps_buffer.size();
-            assert(_reps_buffer[offset].valid);
-            _reps_selected_ev = _reps_buffer[offset].cached_ev % ev_space;
-            uint32_t path = _reps_selected_ev % path_space;
-            _reps_buffer[offset].valid = false;
-            _reps_valid_count--;
-            path %= path_space;
-            _reps_cached_sends++;
-            record_path_selection(path, path);
-            sample_reps_buffer_occupancy();
-            return path;
-        }
-        if (_reps_freezing && _reps_initialized_count > 0) {
-            // Algorithm 2 cycles through cached EVs once valid entries run
-            // out. A partially populated ring must skip unwritten slots.
-            while (!_reps_buffer[_reps_head].initialized)
-                _reps_head = (_reps_head + 1) % _reps_buffer.size();
-            uint32_t offset = _reps_head;
-            _reps_head = (_reps_head + 1) % _reps_buffer.size();
-            _reps_selected_ev = _reps_buffer[offset].cached_ev % ev_space;
-            uint32_t path = _reps_selected_ev % path_space;
-            _reps_random_sends++;
-            record_path_selection(path, path);
-            sample_reps_buffer_occupancy();
-            return path;
-        }
-        _reps_selected_ev = random() % ev_space;
-        uint32_t path = _reps_selected_ev % path_space;
-        _reps_random_sends++;
-        record_path_selection(path, path);
+        auto& buffer = _reps_lb->buffer;
+        const bool cached = buffer.explore_counter == 0 && !buffer.isEmpty() &&
+            (buffer.isFrozenMode() || buffer.getNumberFreshEntropies() > 0);
+        _reps_selected_ev = _reps_lb->nextEntropy_freezing(REPS_EV_SPACE);
+        if (cached) ++_reps_cached_sends;
+        else ++_reps_random_sends;
+        const uint32_t path = _reps_selected_ev % path_space;
+        record_path_selection(_reps_selected_ev, path);
         sample_reps_buffer_occupancy();
         return path;
     }
 
     if (_flow_lb_mode == LB_MPRDMA) {
-        uint32_t path = path_space == 1 ? 0 : (_mprdma_last_vp % path_space);
-        if (_mprdma_pruned.size() != path_space)
-            _mprdma_pruned.assign(path_space, false);
+        uint32_t vp = _mprdma_last_vp % MPRDMA_VP_SPACE;
         ++_mprdma_send_count;
         // Probe at most once per measured RTT.  This models the paper's
         // per-RTT 1% probe, rather than applying 1% to every send.
-        const simtime_picosec probe_rtt = _rtt ? _rtt : timeFromUs(1.0);
+        const simtime_picosec probe_rtt = _mprdma_base_rtt;
         const bool probe_window = eventlist().now() >=
             _mprdma_last_probe + probe_rtt;
-        if (!_mprdma_ack_valid || (probe_window && drand() < 0.01)) {
-            path = random() % path_space;
+        bool probe = false;
+        if (_mprdma_ack_valid && probe_window) {
             _mprdma_last_probe = eventlist().now();
-            if (!_mprdma_pruned.empty())
-                _mprdma_pruned[path] = false;
+            probe = drand() < 0.01;
+        }
+        if (_mprdma_initial) {
+            --_mprdma_initial;
+            vp = random() % MPRDMA_VP_SPACE;
+        } else if (!_mprdma_ack_valid) {
+            vp = random() % MPRDMA_VP_SPACE;
         } else if (!_mprdma_ack_clock.empty()) {
-            path = _mprdma_ack_clock.front() % path_space;
+            vp = _mprdma_ack_clock.front() % MPRDMA_VP_SPACE;
             _mprdma_ack_clock.pop_front();
-        } else if (_mprdma_pruned[path]) {
-            for (uint32_t i = 0; i < path_space; ++i) {
-                uint32_t candidate = (path + i + 1) % path_space;
-                if (!_mprdma_pruned[candidate]) {
-                    path = candidate;
-                    break;
-                }
-            }
+            if (probe)
+                vp = random() % MPRDMA_VP_SPACE;
         } else if (_mprdma_ack_clock.empty()) {
             // PaperMpr::Select falls back to a fresh VP when no ACK credit is
             // available. Reusing the last VP creates a non-paper hot path.
-            path = random() % path_space;
+            vp = random() % MPRDMA_VP_SPACE;
         }
-        record_path_selection(path, path);
+        _mprdma_selected_vp = vp;
+        uint32_t path = path_space == 1 ? 0 : vp % path_space;
+        record_path_selection(vp, path);
         return path;
     }
 
@@ -3435,14 +3992,18 @@ uint32_t RoceSrc::choose_path(Packet::PktPriority priority, bool retransmitted) 
     return path;
 }
 
-void RoceSrc::update_mprdma(const RoceAck& ack) {
+void RoceSrc::update_mprdma(const RoceAck& ack, double newly_acked_pkts) {
     if (_flow_lb_mode != LB_MPRDMA)
         return;
-    uint32_t path_space = _path_entropy_size ? _path_entropy_size : 1;
+    if (!ack.has_delivered_psn() ||
+        !_mprdma_outstanding.count(ack.delivered_psn()) ||
+        !_mprdma_confirmed.insert(ack.delivered_psn()).second)
+        return;
+    _mprdma_outstanding.erase(ack.delivered_psn());
+    _mprdma_burst_deadline = eventlist().now() + _mprdma_base_rtt;
+    schedule_send(_mprdma_burst_deadline);
     uint32_t vp = (ack.routing_entropy() == UINT32_MAX ?
-        ack.pathid() : ack.routing_entropy()) % path_space;
-    if (_mprdma_pruned.size() != path_space)
-        _mprdma_pruned.assign(path_space, false);
+        ack.pathid() : ack.routing_entropy()) % MPRDMA_VP_SPACE;
     const bool has_ooo_signal = ack.has_delivered_psn();
     const RocePacket::seq_t delivered = has_ooo_signal ?
         ack.delivered_psn() : ack.ackno();
@@ -3456,13 +4017,9 @@ void RoceSrc::update_mprdma(const RoceAck& ack) {
         _mprdma_snd_ooh > delta &&
         delivered + delta < _mprdma_snd_ooh;
     if (slow) {
-        _mprdma_pruned[vp] = true;
         return;
     }
-    _mprdma_pruned[vp] = false;
-    // One ACK clocks at most one normal data packet onto the echoed VP.
-    const int64_t available = (int64_t)floor(_cc_cwnd_pkts) -
-        (int64_t)_bounded_inflight_pkts - (int64_t)_mprdma_ack_clock.size();
+    const int64_t available = mprdma_available_window();
     const uint32_t credits = available > 0 ?
         (uint32_t)std::min<int64_t>(2, available) : 0;
     for (uint32_t i = 0; i < credits; ++i)
@@ -3470,62 +4027,47 @@ void RoceSrc::update_mprdma(const RoceAck& ack) {
 }
 
 void RoceSrc::ensure_reps_buffer() {
-    uint32_t size = _reps_buffer_size ? _reps_buffer_size : 1;
-    if (_reps_buffer.size() == size)
-        return;
-    _reps_buffer.assign(size, RepsBufferEntry());
-    _reps_head = 0;
-    _reps_valid_count = 0;
-    _reps_initialized_count = 0;
+    const uint32_t size = _reps_buffer_size ? _reps_buffer_size : 1;
+    if (!_reps_lb || _reps_capacity != size) {
+        _reps_lb.reset(new AuthorRepsLb(size));
+        _reps_capacity = size;
+    }
 }
 
 void RoceSrc::reset_reps_buffer() {
-    uint32_t size = _reps_buffer_size ? _reps_buffer_size : 1;
-    _reps_buffer.assign(size, RepsBufferEntry());
-    _reps_head = 0;
-    _reps_valid_count = 0;
-    _reps_initialized_count = 0;
-    _reps_explore_remaining = _reps_warmup_pkts;
-    _reps_current_ev = random() % REPS_EV_SPACE;
-    _reps_selected_ev = _reps_current_ev;
-    _reps_freezing = false;
-    _reps_freezing_until = 0;
+    const uint32_t size = _reps_buffer_size ? _reps_buffer_size : 1;
+    _reps_lb.reset(new AuthorRepsLb(size));
+    _reps_capacity = size;
+    _reps_rtt_epoch = _reps_rto_max_rtt = 0;
+    // Retain the historical constructor RNG draw so other LB schemes'
+    // deterministic seeds do not change when only REPS is replaced.
+    _reps_selected_ev = random() % REPS_EV_SPACE;
 }
 
 void RoceSrc::detect_reps_failure() {
-    if (_flow_lb_mode != LB_REPS || _reps_freezing || _reps_explore_remaining)
+    if (_flow_lb_mode != LB_REPS) return;
+    ensure_reps_buffer();
+    auto& buffer = _reps_lb->buffer;
+    if (buffer.isFrozenMode() || buffer.explore_counter != 0) return;
+    // Artifact rtxTimerExpired: without trimming, freeze only when the
+    // previous interval's max RTT does not indicate congestion.
+    if (!_reps_trimming_enabled &&
+        _reps_rto_max_rtt >= (simtime_picosec)(1.65 * _mprdma_base_rtt))
         return;
-    _reps_freezing = true;
-    _reps_freezing_until = eventlist().now() + timeFromUs(100.0);
+    buffer.setFrozenMode(true);
+    buffer.can_exit_frozen_mode = eventlist().now() + buffer.exit_freeze_after;
 }
 
 void RoceSrc::update_reps(const RoceAck& ack) {
-    if (_flow_lb_mode != LB_REPS)
-        return;
-    if (ack.flags() & ECN_ECHO) {
-        _reps_ecn_ack_discarded++;
-        sample_reps_buffer_occupancy();
-        return;
-    }
-
+    if (_flow_lb_mode != LB_REPS) return;
     ensure_reps_buffer();
-    if (!_reps_buffer[_reps_head].valid)
-        _reps_valid_count++;
-    if (!_reps_buffer[_reps_head].initialized) {
-        _reps_buffer[_reps_head].initialized = true;
-        _reps_initialized_count++;
-    }
-    const uint32_t ev = (ack.routing_entropy() == UINT32_MAX ?
+    const uint16_t ev = (ack.routing_entropy() == UINT32_MAX ?
         ack.pathid() : ack.routing_entropy()) % REPS_EV_SPACE;
-    _reps_buffer[_reps_head].cached_ev = ev;
-    _reps_buffer[_reps_head].valid = true;
-    _reps_head = (_reps_head + 1) % _reps_buffer.size();
-    _reps_clean_ack_cached++;
-    // Algorithm 1 exits only on a clean ACK after the deadline.
-    if (_reps_freezing && eventlist().now() > _reps_freezing_until) {
-        _reps_freezing = false;
-        _reps_explore_remaining = (uint32_t)std::max(1.0, floor(_cc_cwnd_pkts));
-    }
+    _reps_lb->processEv_freezing(ev, ack.flags() & ECN_ECHO ?
+        AuthorRepsLb::PATH_ECN : AuthorRepsLb::PATH_GOOD,
+        eventlist().now(), _reps_warmup_pkts);
+    if (ack.flags() & ECN_ECHO) ++_reps_ecn_ack_discarded;
+    else ++_reps_clean_ack_cached;
     sample_reps_buffer_occupancy();
 }
 
@@ -3737,8 +4279,10 @@ void RoceSrc::processPause(const EthPausePacket& p) {
 
 void RoceSrc::receivePacket(Packet& pkt) 
 {
+    NicAuditScope audit_scope(*this);
     if (!_flow_started){
         assert(pkt.type()==ETH_PAUSE);
+        pkt.free();
         return; 
     }
 
@@ -3754,8 +4298,10 @@ void RoceSrc::receivePacket(Packet& pkt)
         return;
     }
 
-    if (_done)
+    if (_done) {
+        pkt.free();
         return;
+    }
 
     switch (pkt.type()) {
     case ETH_PAUSE:
@@ -3794,9 +4340,23 @@ bool RoceSrc::send_packet() {
     assert(_flow_started);
 
     clean_retransmit_queue();
-    if (_rx_mode == RX_SP_RETX_QUEUE) {
+    if (selectiveReceiveMode()) {
         RocePacket::seq_t candidate = 0;
-        if (_rtx_queue.pop_next(_last_acked, _highest_sent, _flow_size, candidate)) {
+        bool found = false;
+        if (mrc_reliable_sender()) {
+            for (auto psn : _rtx_queue.contents()) {
+                if (psn > _last_acked && psn <= _highest_sent &&
+                    (!_flow_size || psn <= _flow_size) && mrc_psn_in_range(psn)) {
+                    candidate = psn;
+                    found = true;
+                    break;
+                }
+            }
+            if (found) _rtx_queue.erase(candidate);
+        } else {
+            found = _rtx_queue.pop_next(_last_acked, _highest_sent, _flow_size, candidate);
+        }
+        if (found) {
             seqno = candidate;
             retransmitted = true;
         }
@@ -3809,8 +4369,9 @@ bool RoceSrc::send_packet() {
         return false;
     }
 
+
     if (retransmitted &&
-        _transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED) {
+        _transport_semantics == TRANSPORT_SACK) {
         if (!bounded_begin_retransmission(seqno, bounded_attempt_id,
                                           bounded_used_reserve)) {
             _rtx_queue.insert(seqno);
@@ -3819,7 +4380,7 @@ bool RoceSrc::send_packet() {
     }
 
     if (!retransmitted) {
-        if (!congestion_window_allows_send())
+        if (!fresh_send_allowed())
             return false;
         if (_flow_size && _highest_sent >= _flow_size) {
             if (_log_me)
@@ -3840,7 +4401,7 @@ bool RoceSrc::send_packet() {
     
     assert(p);
     p->set_src(_srcaddr);
-    if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED) {
+    if (_transport_semantics == TRANSPORT_SACK) {
         if (!retransmitted) {
             bounded_note_new_send(seqno);
             bounded_attempt_id = _bounded_packets[seqno].attempt_id;
@@ -3890,11 +4451,11 @@ bool RoceSrc::send_packet() {
         path = choice.ev;
         logical_ev = choice.ev;
         record_path_selection(choice.ev, choice.physical_path);
-    } else if (_flow_lb_mode == LB_MPRDMA && retransmitted) {
-        map<RocePacket::seq_t, uint32_t>::const_iterator it =
-            _mprdma_seq_vp.find(seqno);
-        path = it == _mprdma_seq_vp.end() ?
-            choose_path(p->priority(), true) : it->second;
+    } else if (_flow_lb_mode == LB_MPRDMA && retransmitted &&
+               _mprdma_outstanding.count(seqno)) {
+        _mprdma_selected_vp = _mprdma_outstanding.at(seqno);
+        path = _mprdma_selected_vp % (_path_entropy_size ? _path_entropy_size : 1);
+        record_path_selection(_mprdma_selected_vp, path);
     } else {
         path = choose_path(p->priority(), retransmitted);
         if (_flow_lb_mode == LB_RR)
@@ -3905,7 +4466,7 @@ bool RoceSrc::send_packet() {
         mrc_flow_note_new_selection(logical_ev);
     p->set_pathid(path);
     if (_flow_lb_mode == LB_MPRDMA)
-        p->set_routing_entropy(path);
+        p->set_routing_entropy(_mprdma_selected_vp);
     else if (_flow_lb_mode == LB_REPS)
     {
         p->set_routing_entropy(_reps_selected_ev);
@@ -3913,8 +4474,6 @@ bool RoceSrc::send_packet() {
     }
     if (_flow_lb_mode == LB_CONGA)
         p->set_lbtag(path % (_conga_uplinks ? _conga_uplinks : 1));
-    if (_flow_lb_mode == LB_MPRDMA)
-        _mprdma_seq_vp[seqno] = path;
     if (logical_ev != UINT32_MAX)
         p->set_mrc_ev(logical_ev);
     trace_netaware_decision(seqno, path, p->priority());
@@ -3929,11 +4488,40 @@ bool RoceSrc::send_packet() {
     }
     if (retransmitted) {
         _rtx_packets_sent++;
+        if (_flow_lb_mode == LB_MPRDMA && _rtx_queue.empty())
+            _mprdma_timeout_recovery = false;
     } else {
         _highest_sent += _mss;
         _new_packets_sent++;
+        if (_cc_mode == CC_NSCC)
+            _nscc_inflight_bytes += _mss;
     }
     _packets_sent++;
+    if (conflictSelected()) {
+        auto previous=_conflict_sent.find(seqno);
+        unsigned attempt=previous==_conflict_sent.end()?0:previous->second.attempt+1;
+        uint32_t original=previous==_conflict_sent.end()?logical_ev:previous->second.ev;
+        _conflict_sent[seqno]={eventlist().now(),logical_ev,path,attempt};
+        _conflict_history[std::make_pair(seqno,eventlist().now())]=_conflict_sent[seqno];
+        cout << "ConflictSend flow_id=" << _flow.flow_id() << " bytePSN=" << seqno
+             << " packetPSN=" << ((seqno-1)/_mss) << " attempt=" << attempt
+             << " wire_attempt=" << unsigned(p->attempt_id()) << " ts_ps=" << eventlist().now()
+             << " previousEV=" << original << " originalEV=" << logical_ev << " EV=" << logical_ev << " stable_path=" << path
+             << " EV_state=" << (logical_ev<_mrc_evs.size()?int(_mrc_evs[logical_ev].state):-1) << endl;
+    }
+    if (mrc_nscc_enabled()) {
+        _conflict_feedback_psn=seqno; _conflict_raw_rtt=0; _conflict_ecn=false;
+        ConflictNsccScope conflict(*this,"send");
+        _mrc_nscc.onSend(eventlist().now(), _mss);
+        sync_mrc_nscc_state();
+    }
+    if (_flow_lb_mode == LB_MPRDMA) {
+        _mprdma_outstanding[seqno] = _mprdma_selected_vp;
+        if (!_mprdma_initial && _mprdma_ack_clock.empty()) {
+            _mprdma_burst_deadline = eventlist().now() + _mprdma_base_rtt;
+            schedule_send(_mprdma_burst_deadline);
+        }
+    }
     trace_cc_state(retransmitted ? "send_retx" : "send_new", seqno);
     if (_highest_sent > _last_acked && _rtx_timeout == timeInf)
         reset_rtx_timeout();
@@ -3945,6 +4533,7 @@ bool RoceSrc::send_packet() {
 }
 
 void RoceSrc::rtx_timer_hook(simtime_picosec now, simtime_picosec period) {
+    NicAuditScope audit_scope(*this);
     if (!_flow_started || _done || _highest_sent == 0)
         return;
     if (_highest_sent <= _last_acked) {
@@ -3959,6 +4548,12 @@ void RoceSrc::rtx_timer_hook(simtime_picosec now, simtime_picosec period) {
         return;
 
     trace_cc_state("rto_pre", _last_acked + 1);
+    _conflict_loss_kind="rto_loss";
+    _a2a_feedback_ev=_a2a_feedback_path=UINT32_MAX;_a2a_feedback_ts=0;_a2a_feedback_cack=0;
+    _conflict_feedback_psn=_last_acked+1; _conflict_raw_rtt=0; _conflict_ecn=false;
+    if (conflictSelected()) cout << "ConflictFeedback flow_id=" << _flow.flow_id()
+        << " kind=RTO trigger_bytePSN=" << _last_acked+1
+        << " failed_bytePSN=unknown actual_failure_in=ConflictNscc_same_flow_timestamp ts_ps=" << now << endl;
 
     if (_log_me) {
         cout << "Src " << get_id() << " RTO at " << timeAsUs(now)
@@ -3969,12 +4564,14 @@ void RoceSrc::rtx_timer_hook(simtime_picosec now, simtime_picosec period) {
 
     detect_reps_failure();
     _global_rto_count++;
+    if (_flow_lb_mode == LB_MPRDMA)
+        _mprdma_timeout_recovery = true;
     bool bounded_failure_accepted = false;
-    if (_rx_mode == RX_SP_RETX_QUEUE) {
+    if (selectiveReceiveMode()) {
         RocePacket::seq_t first_missing = _last_acked + 1;
         if (first_missing <= _highest_sent &&
             (!_flow_size || first_missing <= _flow_size)) {
-            if (_transport_semantics == TRANSPORT_MRC_EXACT_BOUNDED) {
+            if (_transport_semantics == TRANSPORT_SACK) {
                 map<RocePacket::seq_t, BoundedPacketState>::const_iterator it =
                     _bounded_packets.find(first_missing);
                 if (it != _bounded_packets.end())
@@ -3994,27 +4591,58 @@ void RoceSrc::rtx_timer_hook(simtime_picosec now, simtime_picosec period) {
     }
 
     update_mrc_on_rto();
-    if (_transport_semantics != TRANSPORT_MRC_EXACT_BOUNDED ||
+    if (_transport_semantics != TRANSPORT_SACK ||
         bounded_failure_accepted) {
         update_congestion_control_on_nack();
     }
-    if (!(_rx_mode == RX_SP_RETX_QUEUE && _rto_high)) {
+    if (!(selectiveReceiveMode() && _rto_high)) {
         if (_rto < _min_rto)
             _rto = _min_rto;
         else
             _rto *= 2;
     }
+    if (mrc_reliable_sender()) _rtx_timeout = timeInf;
     reset_rtx_timeout();
 
     if (_flow_lb_mode == LB_NDP)
         grant_ndp_credit();
     if (_state_send == READY &&
-        (has_retransmit_work() || congestion_window_allows_send()))
+        ((has_retransmit_work() && mprdma_new_send_allowed()) ||
+         fresh_send_allowed()))
         schedule_send_now();
     trace_cc_state("rto_post", _last_acked + 1);
+    _conflict_loss_kind="loss";
+}
+
+bool RoceSrc::nicEligible() {
+    if (!_flow_started || _done || _state_send == PAUSED) return false;
+    if (_flow_lb_mode == LB_NDP && !_ndp_pull_credit) return false;
+    clean_retransmit_queue();
+    return (mprdma_new_send_allowed() || _mprdma_burst_deadline != timeInf) &&
+        (has_retransmit_work() ||
+         (congestion_window_allows_send() && mrc_psn_in_range(_highest_sent + 1) &&
+          (!_flow_size || _highest_sent < _flow_size)));
+}
+
+simtime_picosec RoceSrc::nicNextTime() const {
+    simtime_picosec next = _packets_sent ? _time_last_sent + _packet_spacing : 0;
+    if (_flow_lb_mode == LB_MPRDMA && !_mprdma_initial && !has_retransmit_work() &&
+        !_mprdma_timeout_recovery && _mprdma_ack_clock.empty())
+        next = std::max(next, _mprdma_burst_deadline);
+    return next;
+}
+
+bool RoceSrc::nicSend() {
+    NicAuditScope audit_scope(*this);
+    if (!nicEligible() || nicNextTime() > eventlist().now()) return false;
+    if (_flow_lb_mode == LB_NDP) --_ndp_pull_credit;
+    if (!send_packet()) return false;
+    _time_last_sent = eventlist().now();
+    return true;
 }
 
 void RoceSrc::doNextEvent() {
+    NicAuditScope audit_scope(*this);
     _send_event_pending = false;
     _send_event_time = 0;
     _send_event_handle = EventList::nullHandle();
@@ -4039,7 +4667,8 @@ void RoceSrc::doNextEvent() {
         return;
 
     clean_retransmit_queue();
-    if (!has_retransmit_work() && !congestion_window_allows_send()) {
+    if ((!has_retransmit_work() && !fresh_send_allowed()) ||
+        !mprdma_new_send_allowed()) {
         trace_cc_state("send_block_awnd");
         return;
     }
@@ -4062,8 +4691,8 @@ void RoceSrc::doNextEvent() {
     if (next_send < eventlist().now())
         next_send = eventlist().now();
 
-    if (has_retransmit_work() ||
-        (congestion_window_allows_send() &&
+    if ((has_retransmit_work() && mprdma_new_send_allowed()) ||
+        (fresh_send_allowed() &&
          (!_flow_size || _highest_sent < _flow_size))) {
         schedule_send(next_send);
     }
@@ -4097,6 +4726,9 @@ RoceSink::RoceSink()
     _rx_rcvd_bytes = 0;
     _ecn_nominal_ce = 0;
     _ecn_detour_ce = 0;
+    _ooo_received_packets = 0;
+    _ooo_duplicate_packets = 0;
+    _ooo_bitmap_overflows = 0;
     _ooo_first_time = 0;
     _nack_silent_until = 0;
     _ooo_nack_event_pending = false;
@@ -4128,6 +4760,9 @@ void RoceSink::connect(RoceSrc& src, Route* route)
     _rx_rcvd_bytes = 0;
     _ecn_nominal_ce = 0;
     _ecn_detour_ce = 0;
+    _ooo_received_packets = 0;
+    _ooo_duplicate_packets = 0;
+    _ooo_bitmap_overflows = 0;
     _ooo_first_time = 0;
     _nack_silent_until = 0;
     cancel_ooo_nack_timer();
@@ -4148,7 +4783,9 @@ void RoceSink::refresh_ooo_nack_metadata() {
 }
 
 void RoceSink::arm_ooo_nack_timer(simtime_picosec when) {
-    if (RoceSrc::_rx_mode != RoceSrc::RX_SP_RETX_QUEUE || _ooo_packets.empty())
+    if (!RoceSrc::selectiveReceiveMode() || _ooo_packets.empty())
+        return;
+    if (_src && _src->bounded_packet_receiver())
         return;
     if (when < EventList::now())
         when = EventList::now();
@@ -4176,7 +4813,9 @@ void RoceSink::ooo_nack_timer_hook() {
     _ooo_nack_event_pending = false;
     _ooo_nack_event_time = 0;
 
-    if (RoceSrc::_rx_mode != RoceSrc::RX_SP_RETX_QUEUE || _ooo_packets.empty())
+    if (!RoceSrc::selectiveReceiveMode() || _ooo_packets.empty())
+        return;
+    if (_src && _src->bounded_packet_receiver())
         return;
 
     refresh_ooo_nack_metadata();
@@ -4239,7 +4878,7 @@ void RoceSink::receivePacket(Packet& pkt) {
     if (pkt.header_only()) {
         uint16_t sack_offset = 0;
         uint16_t sack_valid_length = 0;
-        bool has_sack = RoceSrc::_rx_mode == RoceSrc::RX_SP_RETX_QUEUE;
+        bool has_sack = RoceSrc::selectiveReceiveMode();
         uint64_t bitmap_low = 0;
         uint64_t bitmap_high = 0;
         RocePacket::seq_t sack_start_psn = 0;
@@ -4273,7 +4912,7 @@ void RoceSink::receivePacket(Packet& pkt) {
         _highest_seqno = packet_end;
 
     if (seqno > _cumulative_ack+1) {
-        if (RoceSrc::_rx_mode != RoceSrc::RX_SP_RETX_QUEUE) {
+        if (!RoceSrc::selectiveReceiveMode()) {
             send_nack(ts, _cumulative_ack, p->path_id(), 0, 0, false,
                       RoceNack::LOSS, 0, 0, 0, p->mrc_ev());
             pkt.flow().logTraffic(pkt,*this,TrafficLogger::PKT_RCVDESTROY);
@@ -4282,11 +4921,40 @@ void RoceSink::receivePacket(Packet& pkt) {
         }
 
         duplicate_ack = _ooo_packets.find(seqno) != _ooo_packets.end();
+        if (duplicate_ack)
+            _ooo_duplicate_packets++;
         first_full_receipt = !duplicate_ack;
         _ooo_packets[seqno] = OooPacketInfo(size, p->path_id(), p->mrc_ev());
         if (first_full_receipt) {
             _rx_rcvd_bytes += size;
             _total_received = _rx_rcvd_bytes;
+        }
+        const bool bounded_packet_ooo = _src->bounded_packet_receiver();
+        const uint64_t bitmap_bytes =
+            (uint64_t)RoceSrc::_sack_bitmap_bits * _src->_mss;
+        const bool bitmap_overflow = bounded_packet_ooo &&
+            seqno - (_cumulative_ack + 1) >= bitmap_bytes;
+        if (bitmap_overflow) {
+            _ooo_bitmap_overflows++;
+            _ooo_packets.erase(seqno);
+            if (first_full_receipt) {
+                _rx_rcvd_bytes -= size;
+                _total_received = _rx_rcvd_bytes;
+            }
+            send_nack(ts, _cumulative_ack, p->path_id(), 0, 0, false,
+                      RoceNack::OVERFLOW, 0, 0, 0, p->mrc_ev(),
+                      seqno);
+            pkt.flow().logTraffic(pkt,*this,TrafficLogger::PKT_RCVDESTROY);
+            pkt.free();
+            return;
+        }
+        if (!duplicate_ack)
+            _ooo_received_packets++;
+        if (bounded_packet_ooo) {
+            send_ack(*p, ts, duplicate_ack, old_duplicate_ack);
+            pkt.flow().logTraffic(pkt,*this,TrafficLogger::PKT_RCVDESTROY);
+            pkt.free();
+            return;
         }
         refresh_ooo_nack_metadata();
         if (_ooo_first_time == 0) {
@@ -4321,12 +4989,12 @@ void RoceSink::receivePacket(Packet& pkt) {
             _ooo_packets.erase(next_seq);
             _cumulative_ack = next_seq + next_size - 1;
         }
-        if (RoceSrc::_rx_mode == RoceSrc::RX_SP_RETX_QUEUE) {
+        if (RoceSrc::selectiveReceiveMode()) {
             if (_ooo_packets.empty()) {
                 _ooo_first_time = 0;
                 cancel_ooo_nack_timer();
             }
-            else {
+            else if (!_src->bounded_packet_receiver()) {
                 refresh_ooo_nack_metadata();
                 _ooo_first_time = EventList::now();
                 arm_ooo_nack_timer(_ooo_first_time + RoceSrc::_ooo_tolerance);
@@ -4336,7 +5004,8 @@ void RoceSink::receivePacket(Packet& pkt) {
         //must have been a bad retransmit
         duplicate_ack = true;
         old_duplicate_ack = true;
-        if (RoceSrc::_rx_mode == RoceSrc::RX_SP_RETX_QUEUE && should_send_sp_nack()) {
+        if (RoceSrc::selectiveReceiveMode() &&
+            !_src->bounded_packet_receiver() && should_send_sp_nack()) {
             uint16_t sack_offset = 0;
             uint16_t sack_valid_length = 0;
             uint64_t bitmap_low = 0;
@@ -4379,7 +5048,7 @@ void RoceSink::send_ack(const RocePacket& pkt, simtime_picosec ts,
     ack->set_old_duplicate_ack(old_duplicate_ack);
     if (_src->_flow_lb_mode == RoceSrc::LB_MPRDMA ||
         (RoceSrc::_transport_semantics ==
-            RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED && !duplicate_ack)) {
+            RoceSrc::TRANSPORT_SACK && !duplicate_ack)) {
         ack->set_delivered_psn(pkt.seqno());
     }
     ack->set_retransmitted_data(pkt.retransmitted());
@@ -4481,7 +5150,7 @@ RoceNack* RoceSink::send_nack(simtime_picosec ts, RocePacket::seq_t ackno, uint3
     if (missing_psn != 0) {
         nack->set_missing_psn(missing_psn);
         if (RoceSrc::_transport_semantics ==
-            RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED) {
+            RoceSrc::TRANSPORT_SACK) {
             nack->set_attempt_id(missing_attempt_id);
         }
     }

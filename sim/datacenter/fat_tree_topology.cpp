@@ -1,5 +1,6 @@
 // -*- c-basic-offset: 4; indent-tabs-mode: nil -*-
 #include "fat_tree_topology.h"
+#include "experiment_downlink.h"
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -761,9 +762,12 @@ void FatTreeTopology::alloc_vectors() {
     queues_ns_nlp.resize(NSRV, vector< vector<BaseQueue*> >(NTOR, vector<BaseQueue*>(_bundlesize[TOR_TIER])));
 }
 
+#include "roce_nic.h"
 BaseQueue* FatTreeTopology::alloc_src_queue(QueueLogger* queueLogger){
     linkspeed_bps linkspeed = _downlink_speeds[TOR_TIER]; // linkspeeds are symmetric
     switch (_sender_qt) {
+    case ROCE_NIC:
+        return new RoceNicQueue(linkspeed, *_eventlist, queueLogger);
     case SWIFT_SCHEDULER:
         return new FairScheduler(linkspeed, *_eventlist, queueLogger);
     case PRIORITY:
@@ -823,15 +827,21 @@ FatTreeTopology::alloc_queue(QueueLogger* queueLogger, linkspeed_bps speed, mem_
                                        FatTreeSwitch::_lossless_ecn_kmin_bytes ?
                                        FatTreeSwitch::_lossless_ecn_kmin_bytes : queuesize / 5,
                                        FatTreeSwitch::_lossless_ecn_kmax_bytes ?
-                                       FatTreeSwitch::_lossless_ecn_kmax_bytes : queuesize * 4 / 5);
+                                       FatTreeSwitch::_lossless_ecn_kmax_bytes : queuesize * 4 / 5,
+                                       FatTreeSwitch::_lossless_ecn_pmax);
     case SHARED_BUFFER_ECN:
-        return new LosslessOutputQueue(speed,
+        {
+        LosslessOutputQueue* q = new LosslessOutputQueue(speed,
                                        FatTreeSwitch::_shared_buffer_bytes +
                                            FatTreeSwitch::_shared_headroom_bytes,
                                        *_eventlist, queueLogger, 1,
                                        FatTreeSwitch::_lossless_ecn_kmin_bytes,
                                        FatTreeSwitch::_lossless_ecn_kmax_bytes,
-                                       true);
+                                       true,
+                                       FatTreeSwitch::_lossless_ecn_pmax);
+        q->setTrimThreshold(FatTreeSwitch::_shared_trim_threshold_bytes);
+        return q;
+        }
     case COMPOSITE_ECN:
         if (tor && dir == DOWNLINK) 
             return new CompositeQueue(speed, queuesize, *_eventlist, queueLogger);
@@ -895,14 +905,25 @@ void FatTreeTopology::init_network(){
     for (uint32_t j=0;j<NTOR;j++){
         simtime_picosec switch_latency = (_switch_latencies[TOR_TIER] > 0) ? _switch_latencies[TOR_TIER] : _switch_latency;
         switches_lp[j] = new FatTreeSwitch(*_eventlist, "Switch_LowerPod_"+ntoa(j),FatTreeSwitch::TOR,j,switch_latency,this);
+        const uint32_t ports =
+            _radix_down[TOR_TIER] + _radix_up[TOR_TIER];
+        static_cast<FatTreeSwitch*>(switches_lp[j])->
+            configure_shared_physical_ports(ports, ports);
     }
     for (uint32_t j=0;j<NAGG;j++){
         simtime_picosec switch_latency = (_switch_latencies[AGG_TIER] > 0) ? _switch_latencies[AGG_TIER] : _switch_latency;
         switches_up[j] = new FatTreeSwitch(*_eventlist, "Switch_UpperPod_"+ntoa(j), FatTreeSwitch::AGG,j,switch_latency,this);
+        const uint32_t ports =
+            _radix_down[AGG_TIER] + _radix_up[AGG_TIER];
+        static_cast<FatTreeSwitch*>(switches_up[j])->
+            configure_shared_physical_ports(ports, ports);
     }
     for (uint32_t j=0;j<NCORE;j++){
         simtime_picosec switch_latency = (_switch_latencies[CORE_TIER] > 0) ? _switch_latencies[CORE_TIER] : _switch_latency;
         switches_c[j] = new FatTreeSwitch(*_eventlist, "Switch_Core_"+ntoa(j), FatTreeSwitch::CORE,j,switch_latency,this);
+        const uint32_t ports = _radix_down[CORE_TIER];
+        static_cast<FatTreeSwitch*>(switches_c[j])->
+            configure_shared_physical_ports(ports, ports);
     }
       
     // links from lower layer pod switch to server
@@ -991,7 +1012,13 @@ void FatTreeTopology::init_network(){
                 } else {
                     queueLogger = NULL;
                 }
-                queues_nup_nlp[agg][tor][b] = alloc_queue(queueLogger, _queue_down[AGG_TIER], DOWNLINK, AGG_TIER);
+                auto& capacity=ExperimentDownlink::instance();
+                if(capacity.matches(agg,tor,b)) {
+                    ++capacity.matched;
+                    queues_nup_nlp[agg][tor][b] = alloc_queue(queueLogger, capacity.bps, _queue_down[AGG_TIER], DOWNLINK, AGG_TIER, false);
+                } else {
+                    queues_nup_nlp[agg][tor][b] = alloc_queue(queueLogger, _queue_down[AGG_TIER], DOWNLINK, AGG_TIER);
+                }
                 queues_nup_nlp[agg][tor][b]->setName("US" + ntoa(agg) + "->LS_" + ntoa(tor) + "(" + ntoa(b) + ")");
                 //if (logfile) logfile->writeName(*(queues_nup_nlp[agg][tor]));
             

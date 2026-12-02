@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test short-flow MRC versus SGLB after fabric-state warm-up."""
+"""Test short-flow MRC versus GLB after fabric-state warm-up."""
 
 import argparse
 import concurrent.futures
@@ -24,7 +24,7 @@ DEFAULT_SIM = ROOT / "sim/datacenter/htsim_roce"
 DEFAULT_OUT = SCRIPT_DIR / "output/mrc_sglb_warmed_short_flow"
 FLOW_SIZES = (6144, 13312, 19456, 33792, 54272, 136192)
 SEEDS = (13, 29, 47)
-SCHEMES = ("mrc", "sglb")
+SCHEMES = ("mrc", "glb")
 FLOWS_PER_SIZE = 1000
 
 _HELPER_SPEC = importlib.util.spec_from_file_location(
@@ -134,11 +134,11 @@ def parse_mrc_flow_diags(text):
 def parse_sglb_route_diag(text):
     selected = None
     for line in text.splitlines():
-        if line.startswith("SglbRouteDiag "):
+        if line.startswith("GlbRouteDiag "):
             selected = dict(
                 token.split("=", 1) for token in line.split()[1:])
     if selected is None:
-        raise ValueError("missing SglbRouteDiag")
+        raise ValueError("missing GlbRouteDiag")
     integer_fields = (
         "route_calls", "all_same_quality_calls", "all_zero_quality_calls",
         "remote_snapshot_used", "remote_snapshot_missing",
@@ -180,7 +180,7 @@ def pair_flows(seed, traffic, completions, mrc_diags):
         mrc_fct = (
             completions["mrc"][flow_id]["finish_us"] - spec["start_us"])
         sglb_fct = (
-            completions["sglb"][flow_id]["finish_us"] - spec["start_us"])
+            completions["glb"][flow_id]["finish_us"] - spec["start_us"])
         if mrc_fct <= 0 or sglb_fct <= 0:
             raise ValueError("non-positive paired FCT")
         rows.append({
@@ -352,7 +352,7 @@ def run_cell(seed, scheme, sim, out, traffic_path, connections, force):
             raise ValueError("MRC diagnostic count mismatch")
     else:
         required.extend([
-            "SGLB effective config: score mode nmrc_quantized_topk",
+            "GLB effective config: score mode nmrc_quantized_topk",
             "local quality update 1us, GCN update 5us",
         ])
         parse_sglb_route_diag(text)
@@ -417,7 +417,7 @@ def plot_results(summary, seed_rows, sglb_routes, out):
         markersize=7, label="3-seed paired geomean")
     axes[0].axhline(
         1.0, color="#50555A", linestyle="--", linewidth=1.2)
-    axes[0].set_ylabel("MRC / warmed-SGLB FCT\n(paired geometric mean)")
+    axes[0].set_ylabel("MRC / warmed-GLB FCT\n(paired geometric mean)")
     axes[0].set_title(
         "Short flows after 100 μs fabric-state warm-up",
         fontweight="bold")
@@ -444,8 +444,8 @@ def plot_results(summary, seed_rows, sglb_routes, out):
     ) / len(sglb_routes)
     fig.text(
         0.5, 0.015,
-        "SGLB route diagnostics: mean candidates {:.2f}/8; "
-        "all-zero quality {:.1%}. Ratio >1 favors SGLB.".format(
+        "GLB route diagnostics: mean candidates {:.2f}/8; "
+        "all-zero quality {:.1%}. Ratio >1 favors GLB.".format(
             avg_candidates, all_zero),
         ha="center", fontsize=9.5, color="#4A5057")
     fig.tight_layout(rect=(0, 0.04, 1, 1))
@@ -506,7 +506,7 @@ def main():
         mrc_diags = parse_mrc_flow_diags(results[(seed, "mrc")][0])
         all_paired.extend(
             pair_flows(seed, traffic, completions, mrc_diags))
-        route = parse_sglb_route_diag(results[(seed, "sglb")][0])
+        route = parse_sglb_route_diag(results[(seed, "glb")][0])
         route["seed"] = seed
         sglb_routes.append(route)
 

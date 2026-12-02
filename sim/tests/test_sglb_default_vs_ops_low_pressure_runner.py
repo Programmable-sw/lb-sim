@@ -22,7 +22,7 @@ def main():
         args = runner.parse_args(["--out", temporary, "--dry-run"])
         specs, artifacts = runner.make_specs(args)
         assert len(specs) == 6
-        assert {spec.scheme for spec in specs} == {"sglb", "ops"}
+        assert {spec.scheme for spec in specs} == {"glb", "ops"}
         assert {spec.seed for spec in specs} == {13, 29, 47}
         assert {spec.scenario.name for spec in specs} == {
             "healthy_alltoall_64mib_p4"}
@@ -32,8 +32,8 @@ def main():
                         for spec in paired}) == 1
         commands = [runner.command_for(spec, artifacts, args)
                     for spec in specs]
-        assert all("-sglb_min_choices" not in command for command in commands)
-        assert any(command[command.index("-lb") + 1] == "sglb"
+        assert all("-glb_min_choices" not in command for command in commands)
+        assert any(command[command.index("-lb") + 1] == "glb"
                    for command in commands)
         assert any(command[command.index("-lb") + 1] == "ops"
                    for command in commands)

@@ -70,7 +70,7 @@ def main():
     require(
         sources["fat_tree_switch.cpp"],
         "pkt.flow().background_traffic()",
-        "SGLB background ECMP bypass",
+        "GLB background ECMP bypass",
     )
 
     if not BINARY.exists():

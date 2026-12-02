@@ -51,6 +51,8 @@ def main():
            '-tiers','2','-linkspeed','400000','-mtu','4096',
            '-hop_latency','0.5','-switch_latency','0',
            '-lb',lb,'-cc',a.cc,'-paths','4','-queue_type','shared_buffer_ecn',
+           '-roce_rx_mode','sp','-roce_sack_bitmap_bits','64',
+           '-roce_trim_recovery','exact',
            '-shared_buffer_mb','9','-shared_ingress_alpha','0.0625',
            '-shared_egress_alpha','1.0',
            '-pfc','on','-lossless_ecn_bytes','20000','20000','-end','2000000','-seed',str(a.seed)]

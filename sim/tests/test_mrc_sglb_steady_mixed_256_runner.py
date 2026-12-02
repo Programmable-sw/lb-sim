@@ -105,9 +105,9 @@ def main():
         assert option(command, "-paths") == "64"
         assert option(command, "-path_hotspot_spines") == "16"
         assert option(command, "-path_hotspot_bg_rate_gbps") == "390"
-        if scheme == "sglb":
-            assert option(command, "-sglb_update_us") == "1"
-            assert option(command, "-sglb_gcn_update_us") == "15"
+        if scheme == "glb":
+            assert option(command, "-glb_update_us") == "1"
+            assert option(command, "-glb_gcn_update_us") == "15"
 
         asymmetric = runner.build_command(
             Path("sim"), scheme, Path("traffic.cm"), Path("out.dat"),
@@ -157,7 +157,7 @@ def main():
                               ("slow_uplink", 1.5)):
         completions[condition] = {}
         for scheme, baseline in (("mrc", 10.0), ("rr", 12.0),
-                                 ("sglb", 8.0)):
+                                 ("glb", 8.0)):
             completions[condition][scheme] = {
                 flow["flow_id"]: {
                     "src": flow["src"], "dst": flow["dst"],

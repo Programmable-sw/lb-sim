@@ -1,5 +1,6 @@
 // -*- c-basic-offset: 4; indent-tabs-mode: nil -*-        
 #include "ecnqueue.h"
+#include "rng.h"
 #include <math.h>
 #include "ecn.h"
 #include "queue_lossless.h"
@@ -44,7 +45,7 @@ bool ECNQueue::should_mark_ecn() const {
 
     uint64_t p = (0x7FFFFFFFULL * (uint64_t)(_queuesize - _ecn_minthresh)) /
                  (uint64_t)(_ecn_maxthresh - _ecn_minthresh);
-    return (uint64_t)random() < p;
+    return (uint64_t)wred_random() < p;
 }
 
 
@@ -101,6 +102,7 @@ ECNQueue::receivePacket(Packet & pkt)
     Packet* pkt_p = &pkt;
     _enqueued.push(pkt_p);
     _queuesize += pkt.size();
+    notify_activity(pkt);
     if (_logger) _logger->logQueue(*this, QueueLogger::PKT_ENQUEUE, pkt);
 
     if (queueWasEmpty && _state_send==LosslessQueue::READY) {
@@ -128,6 +130,7 @@ ECNQueue::completeService()
     }
 
     _queuesize -= pkt->size();
+    notify_activity(*pkt, drainTime(pkt));
     pkt->flow().logTraffic(*pkt, *this, TrafficLogger::PKT_DEPART);
     if (_logger) _logger->logQueue(*this, QueueLogger::PKT_SERVICE, *pkt);
 

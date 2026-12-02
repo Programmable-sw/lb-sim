@@ -38,12 +38,12 @@ def test_complete_matrix(runner):
         assert {load: len(hashes) for load, hashes in by_load.items()} == {
             "medium": 1, "high": 1}
         for spec in specs:
-            assert option(spec.command, "-sglb_candidate_policy") == spec.policy
-            assert "-sglb_candidate_dispatch" not in spec.command
-            assert option(spec.command, "-sglb_gcn_cadence") == spec.cadence
-            assert option(spec.command, "-sglb_min_choices") == str(
+            assert option(spec.command, "-glb_candidate_policy") == spec.policy
+            assert "-glb_candidate_dispatch" not in spec.command
+            assert option(spec.command, "-glb_gcn_cadence") == spec.cadence
+            assert option(spec.command, "-glb_min_choices") == str(
                 spec.min_choices)
-            assert ("-sglb_background" in spec.command) == spec.asymmetric
+            assert ("-glb_background" in spec.command) == spec.asymmetric
             assert spec.parallel == (16 if spec.load == "medium" else 32)
             assert spec.per_source_mib == (
                 64 if spec.load == "medium" else 256)

@@ -20,12 +20,12 @@ def main():
         assert {item.seed for item in specs} == {13, 29, 47}
         for item in specs:
             command = runner.command_for(item, artifacts, args)
-            if item.scheme == "sglb":
-                assert command[command.index("-sglb_min_choices") + 1] == "28"
-                assert command[command.index("-sglb_candidate_policy") + 1] == "exact_min"
+            if item.scheme == "glb":
+                assert command[command.index("-glb_min_choices") + 1] == "28"
+                assert command[command.index("-glb_candidate_policy") + 1] == "exact_min"
             else:
-                assert "-sglb_min_choices" not in command
-                assert "-sglb_candidate_policy" not in command
+                assert "-glb_min_choices" not in command
+                assert "-glb_candidate_policy" not in command
 
 
 if __name__ == "__main__":

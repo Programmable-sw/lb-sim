@@ -161,6 +161,7 @@ class Packet {
     virtual void set_route(PacketFlow& flow, const Route &route, int pkt_size, packetid_t id);
 
     void set_ingress_queue(LosslessInputQueue* t){assert(!_ingressqueue); _ingressqueue = t;}
+    bool has_ingress_queue() const { return _ingressqueue != NULL; }
     LosslessInputQueue* get_ingress_queue(){assert(_ingressqueue); return _ingressqueue;}
     void clear_ingress_queue(){assert(_ingressqueue); _ingressqueue = NULL;}
 

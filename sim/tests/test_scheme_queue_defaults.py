@@ -73,7 +73,7 @@ def main():
         if actual != "composite_ecn_lb":
             raise AssertionError(f"{label} should default to composite_ecn_lb, got {actual}")
 
-    for label in ("ecmp_rr", "ops", "rr", "reps", "adaptive-routing", "drill", "sglb"):
+    for label in ("ecmp_rr", "ops", "rr", "reps", "ar", "drill", "glb"):
         actual = command_queue_type(module, label)
         if actual != "lossless_input_ecn":
             raise AssertionError(f"{label} should keep lossless_input_ecn, got {actual}")

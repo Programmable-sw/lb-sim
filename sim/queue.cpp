@@ -174,6 +174,7 @@ Queue::completeService()
 
     //used to compute queue utilization
     log_packet_send(drainTime(pkt));
+    notify_activity(*pkt, drainTime(pkt));
 
     /* tell the packet to move on to the next pipe */
     pkt->sendOn();
@@ -213,6 +214,7 @@ Queue::receivePacket(Packet& pkt)
     Packet* pkt_p = &pkt;
     _enqueued.push(pkt_p);
     _queuesize += pkt.size();
+    notify_activity(pkt);
     if (_logger) _logger->logQueue(*this, QueueLogger::PKT_ENQUEUE, pkt);
 
     if (queueWasEmpty) {

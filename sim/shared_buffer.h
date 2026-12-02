@@ -20,7 +20,7 @@ public:
     virtual uint64_t shared_pause_threshold(uint32_t pg) const = 0;
     virtual bool shared_should_mark_ecn(const void* egress, uint32_t queue,
                                         uint64_t kmin, uint64_t kmax,
-                                        double sample01) const = 0;
+                                        double pmax, double sample01) const = 0;
     virtual uint64_t shared_buffer_used() const = 0;
 };
 

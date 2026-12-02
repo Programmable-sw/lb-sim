@@ -1,5 +1,10 @@
 // -*- c-basic-offset: 4; indent-tabs-mode: nil -*-
 #include "config.h"
+#include "fabric_audit.h"
+#include "glb_audit.h"
+#include "glb_quality.h"
+#include "mrc_glb_experiment.h"
+#include "experiment_downlink.h"
 #include <sstream>
 #include <fstream>
 
@@ -22,6 +27,7 @@
 #include "loggers.h"
 #include "clock.h"
 #include "roce.h"
+#include "../mrc_ev_model.h"
 #include "compositequeue.h"
 #include "ecnqueue.h"
 #include "firstfit.h"
@@ -59,6 +65,8 @@ int DEFAULT_NODES = 256;
 #define FIRST_FIT_INTERVAL 100
 
 EventList eventlist;
+static std::string glb_quality_profile="legacy";
+static bool glb_quality_options=false,glb_custom_thresholds=false;
 
 static bool is_canonical_two_tier_scale(uint32_t nodes) {
     switch (nodes) {
@@ -215,6 +223,7 @@ static void add_queue_diag(BaseQueue* queue, set<BaseQueue*>& seen, QueueDiag& d
     if (lossless_output) {
         diag.lossless_overflows += lossless_output->overflow_count();
         diag.lossless_ecn_marks += lossless_output->ecn_mark_count();
+        diag.composite_trims += lossless_output->trim_count();
     }
 
     LosslessQueue* lossless_queue = dynamic_cast<LosslessQueue*>(queue);
@@ -329,20 +338,23 @@ private:
     string _nodename;
 };
 
-class SglbBackgroundSource : public EventSource {
+class SglbBackgroundSource : public EventSource, public PacketSink {
 public:
     SglbBackgroundSource(EventList& eventlist, const string& name, Route* route,
                          double rate_gbps, uint32_t packet_size,
                          simtime_picosec on_time, simtime_picosec off_time)
         : EventSource(eventlist, name),
+          _source_name(name),
           _flow(NULL),
           _route(route),
+          _egress_queue(NULL),
           _packet_size(packet_size),
           _seq(1),
           _on_time(on_time),
           _off_time(off_time),
           _interval(1),
-          _enabled(route && rate_gbps > 0.0 && packet_size > 0 && on_time > 0) {
+          _paused_until(0),
+          _enabled(rate_gbps > 0.0 && packet_size > 0 && on_time > 0) {
         if (_enabled) {
             double ps = ceil(((double)packet_size * 8.0 * 1000.0) / rate_gbps);
             if (ps < 1.0)
@@ -350,6 +362,32 @@ public:
             _interval = (simtime_picosec)ps;
         }
     }
+
+    void setRoute(Route* route) {
+        assert(route);
+        assert(!_route);
+        _route = route;
+    }
+
+    void setEgressQueue(BaseQueue* queue) {
+        assert(queue);
+        _egress_queue = queue;
+    }
+
+    void receivePacket(Packet& pkt) {
+        assert(pkt.type() == ETH_PAUSE);
+        EthPausePacket* pause = dynamic_cast<EthPausePacket*>(&pkt);
+        assert(pause);
+        if (pause->sleepTime())
+            _paused_until = std::max(
+                _paused_until,
+                eventlist().now() + timeFromUs(pause->sleepTime()));
+        else
+            _paused_until = eventlist().now();
+        pkt.free();
+    }
+
+    const string& nodename() { return _source_name; }
 
     void start() {
         if (_enabled)
@@ -360,7 +398,14 @@ public:
         if (!_enabled)
             return;
 
+        if (!_route)
+            return;
+
         simtime_picosec now = eventlist().now();
+        if (now < _paused_until) {
+            eventlist().sourceIsPending(*this, _paused_until);
+            return;
+        }
         simtime_picosec cycle = _on_time + _off_time;
         if (cycle > 0 && _off_time > 0) {
             simtime_picosec phase = now % cycle;
@@ -370,6 +415,12 @@ public:
             }
         }
 
+        if (_egress_queue) {
+            FatTreeSwitch* owner =
+                dynamic_cast<FatTreeSwitch*>(_egress_queue->getSwitch());
+            if (owner)
+                owner->account_conga_egress(_egress_queue, _packet_size + 48);
+        }
         TcpPacket* pkt = TcpPacket::newpkt(_flow, *_route, _seq, _packet_size);
         _seq += _packet_size;
         pkt->sendOn();
@@ -387,13 +438,16 @@ public:
     }
 
 private:
+    string _source_name;
     PacketFlow _flow;
     Route* _route;
+    BaseQueue* _egress_queue;
     uint32_t _packet_size;
     TcpPacket::seq_t _seq;
     simtime_picosec _on_time;
     simtime_picosec _off_time;
     simtime_picosec _interval;
+    simtime_picosec _paused_until;
     bool _enabled;
 };
 
@@ -600,8 +654,17 @@ private:
     ostream* _out;
 };
 
-static Route* make_sglb_background_route(BaseQueue* queue, Pipe* pipe, PacketSink* drop) {
+static Route* make_sglb_background_route(BaseQueue* queue, Pipe* pipe,
+                                         PacketSink* drop,
+                                         SglbBackgroundSource* source) {
     Route* route = new Route();
+    LosslessOutputQueue* lossless = dynamic_cast<LosslessOutputQueue*>(queue);
+    if (lossless) {
+        assert(queue->getSwitch());
+        route->push_back(new LosslessInputQueue(
+            queue->eventlist(), source, queue->getSwitch(),
+            lossless->uses_shared_buffer()));
+    }
     route->push_back(queue);
     route->push_back(pipe);
     route->push_back(drop);
@@ -640,14 +703,17 @@ static uint32_t add_sglb_background_links(
                 link_label << label;
                 if (max_links > 1)
                     link_label << "_" << added;
-                Route* route = make_sglb_background_route(queue, pipe, drop);
                 SglbBackgroundSource* source =
                     new SglbBackgroundSource(eventlist,
-                                             "sglb_bg_" + link_label.str(), route,
+                                             "sglb_bg_" + link_label.str(), NULL,
                                              rate_gbps, packet_size, on_time, off_time);
+                Route* route = make_sglb_background_route(
+                    queue, pipe, drop, source);
+                source->setRoute(route);
+                source->setEgressQueue(queue);
                 sources.push_back(source);
                 source->start();
-                cout << "SGLB background " << link_label.str()
+                cout << "GLB background " << link_label.str()
                      << " on " << queue->nodename()
                      << " rate " << rate_gbps
                      << "Gbps on " << timeAsUs(on_time)
@@ -659,7 +725,7 @@ static uint32_t add_sglb_background_links(
         }
     }
     if (!added)
-        cout << "SGLB background " << label << " skipped: no live link" << endl;
+        cout << "GLB background " << label << " skipped: no live link" << endl;
     return added;
 }
 
@@ -676,10 +742,12 @@ static bool add_fixed_link_background(
         simtime_picosec off_time) {
     if (!queue || !pipe || rate_gbps <= 0.0 || packet_size == 0 || on_time == 0)
         return false;
-    Route* route = make_sglb_background_route(queue, pipe, drop);
     SglbBackgroundSource* source =
-        new SglbBackgroundSource(eventlist, name, route, rate_gbps,
+        new SglbBackgroundSource(eventlist, name, NULL, rate_gbps,
                                  packet_size, on_time, off_time);
+    Route* route = make_sglb_background_route(queue, pipe, drop, source);
+    source->setRoute(route);
+    source->setEgressQueue(queue);
     sources.push_back(source);
     source->start();
     return true;
@@ -792,20 +860,23 @@ const char* nmrc_network_decision_name(
 }
 
 void exit_error(char* progr) {
-    cout << "Usage " << progr << " [-nodes N] [-conns C] [-q queue_size] [-tm traffic_matrix_file]\\n\\t[-lb ecmp|ecmp_rr|adaptive-routing|conga|sglb|sglb-ecn-filter|sglb-ecn-clear|sglb-old|sglb-paper|drill|reps|avail|grade|mrc|netaware|n-mrc|n-mrc-fixed0.5|n-mrc-delta|rr|ops|conweave|ndp|mprdma]\\n\\t[-cc none|dcqcn|dctcp_variant]" << endl;
+    cout << "Usage " << progr << " [-nodes N] [-conns C] [-q queue_size] [-tm traffic_matrix_file]\\n\\t[-lb ecmp|ecmp_rr|ar|conga|glb|drill|reps|reps-glb|avail|grade|mrc|mrc-glb|netaware|n-mrc|n-mrc-fixed0.5|n-mrc-delta|rr|ops|conweave|ndp|mprdma]\\n\\t[-cc none|dcqcn|dctcp_variant|nscc]" << endl;
     cout << "\t[-roce_sack_bitmap_bits 64|128]" << endl;
-    cout << "\t[-roce_transport_semantics legacy|mrc_exact_bounded]" << endl;
     cout << "\t[-roce_trim_recovery cumulative|exact]" << endl;
-    cout << "\t[-cc dctcp_variant_nodup_old] [-pfc on|off]" << endl;
+    cout << "\t[-pfc on|off]" << endl;
     cout << "\t[-dcqcn_nack_reaction cnp|ignore|rate_cut]" << endl;
-    cout << "\t[-sglb_local_damping]" << endl;
-    cout << "\t[-sglb_score_mode legacy|nmrc_quantized_topk]" << endl;
-    cout << "\t[-sglb_nmrc_q_range qmin qmax]" << endl;
-    cout << "\t[-sglb_nmrc_level_thresholds degraded bad avoid]" << endl;
-    cout << "\t[-sglb_nmrc_levels 4|8|16]" << endl;
-    cout << "\t[-sglb_background] [-sglb_bg_links_per_direction N] "
-         << "[-sglb_bg_rate_gbps x] [-sglb_bg_on_us x] "
-         << "[-sglb_bg_off_us x] [-sglb_bg_packet_size bytes]" << endl;
+    cout << "\t[-nscc_target_qdelay_us x]" << endl;
+    cout << "\t[-conga_flowlet_us x] [-conga_dre_us x] "
+         << "[-conga_alpha x] [-conga_aging_us x] [-conga_q_bits N] "
+         << "[-conga_dre_global_phase]" << endl;
+    cout << "\t[-glb_local_damping]" << endl;
+    cout << "\t[-glb_score_mode legacy|nmrc_quantized_topk]" << endl;
+    cout << "\t[-glb_nmrc_q_range qmin qmax]" << endl;
+    cout << "\t[-glb_nmrc_level_thresholds degraded bad avoid]" << endl;
+    cout << "\t[-glb_nmrc_levels 4|8|16]" << endl;
+    cout << "\t[-glb_background] [-glb_bg_links_per_direction N] "
+         << "[-glb_bg_rate_gbps x] [-glb_bg_on_us x] "
+         << "[-glb_bg_off_us x] [-glb_bg_packet_size bytes]" << endl;
     cout << "\t[-path_hotspot_spines N] [-path_hotspot_bg_rate_gbps x] "
          << "[-path_hotspot_bg_on_us x] [-path_hotspot_bg_off_us x]" << endl;
     cout << "\t[-stor_feedback_pkts N] [-stor_feedback_min_us x] [-stor_feedback_max_us x]" << endl;
@@ -880,17 +951,22 @@ int main(int argc, char **argv) {
     bool path_entropy_user_set = false;
     bool source_pathid_lb = false;
     string lb_scheme_name = "ecmp";
+    bool fabric_glb_enabled = false;
 
-    queue_type snd_type = FAIR_PRIO;
+    queue_type snd_type = ROCE_NIC;
 
     uint64_t high_pfc = 80, low_pfc = 20;
     bool pfc_user_set = false;
     bool pfc_enabled = true;
-    uint64_t lossless_ecn_kmin_bytes = 0, lossless_ecn_kmax_bytes = 0;
-    uint64_t shared_buffer_mb = 9;
-    double shared_ingress_alpha = 0.0625;
+    uint64_t lossless_ecn_kmin_bytes = 100 * 1024;
+    uint64_t lossless_ecn_kmax_bytes = 400 * 1024;
+    double lossless_ecn_pmax = 0.2;
+    uint64_t shared_buffer_mb = 20;
+    double shared_ingress_alpha = 0.125;
     double shared_egress_alpha = 1.0;
     uint64_t shared_headroom_bytes = 0;
+    uint64_t shared_xon_gap_bytes = 0;
+    uint64_t shared_trim_threshold_bytes = 0;
     uint32_t reps_buffer = 8;
     double conweave_rtt_us = 16.0;
     double conweave_min_reroute_us = 4.0;
@@ -900,14 +976,14 @@ int main(int argc, char **argv) {
     uint32_t cc_max_cwnd_pkts = 0;
     RoceSrc::rx_mode_t roce_rx_mode = RoceSrc::RX_GBN;
     RoceSrc::transport_semantics_t roce_transport_semantics =
-        RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED;
+        RoceSrc::TRANSPORT_SACK;
     uint32_t roce_sack_bitmap_bits = ROCE_SACK_BITMAP_BITS_DEFAULT;
     double roce_ooo_us = 15.0;
     uint32_t roce_ooo_window_pkts = 32;
     double roce_ooo_window_ratio = 0.0;
     uint64_t roce_bdp_bytes = 0;
     double roce_nack_interval_us = 4.0;
-    uint32_t roce_rto_us = 70;
+    uint32_t roce_rto_us = DEFAULT_RTO_MIN;
     uint32_t roce_rto_high_us = 0;
     bool roce_ooo_user_set = false;
     bool roce_ooo_window_user_set = false;
@@ -1033,6 +1109,9 @@ int main(int argc, char **argv) {
     int i = 1;
     filename << "logout.dat";
     int end_time = 1000;//in microseconds
+    bool stop_when_flows_complete = false;
+    bool stop_when_all_flows_complete = false;
+    double progress_interval_us = 0.0;
 
     char* tm_file = NULL;
     char* topo_file = NULL;
@@ -1050,6 +1129,47 @@ int main(int argc, char **argv) {
             end_time = atoi(argv[i+1]);
             cout << "endtime(us) "<< end_time << endl;
             i++;            
+        } else if (!strcmp(argv[i],"-mrc_glb_experiment")) {
+            if(i+1>=argc || !MrcGlbExperiment::instance().set(argv[++i])) {
+                cerr<<"mrc_glb_experiment must be H, HG or H-shadow"<<endl;return 1;
+            }
+        } else if (!strcmp(argv[i],"-experiment_downlink")) {
+            if(i+4>=argc) {cerr<<"experiment_downlink requires spine leaf physical member Mbps"<<endl;return 1;}
+            auto& d=ExperimentDownlink::instance();
+            if(d.enabled) {cerr<<"only one experimental physical member is allowed"<<endl;return 1;}
+            for(int j=1;j<=4;++j) {
+                string v(argv[i+j]);
+                if(v.empty() || v.find_first_not_of("0123456789")!=string::npos) {
+                    cerr<<"invalid experiment_downlink numeric argument"<<endl;return 1;
+                }
+            }
+            d.spine=stoul(argv[++i]);d.leaf=stoul(argv[++i]);d.member=stoul(argv[++i]);
+            uint64_t mbps=stoull(argv[++i]);
+            if(!mbps || mbps>400000) {cerr<<"experimental downlink requires rate in1..400000Mbps"<<endl;return 1;}
+            d.bps=mbps*1000000ULL;d.enabled=true;
+        } else if (!strcmp(argv[i],"-mrc_qa_no_cut")) {
+            MrcGlbExperiment::instance().qa_no_cut=true;
+        } else if (!strcmp(argv[i],"-mrc_qa_no_cut_event")) {
+            if(i+2>=argc) {cerr<<"QA event requires flow ID and exact time in ps"<<endl;return 1;}
+            MrcGlbExperiment::instance().qa_no_cut=true;
+            MrcGlbExperiment::instance().qa_flow=stoul(argv[++i]);
+            MrcGlbExperiment::instance().qa_time=stoull(argv[++i]);
+            if(!MrcGlbExperiment::instance().qa_flow || !MrcGlbExperiment::instance().qa_time)return 1;
+        } else if (!strcmp(argv[i],"-stop_when_all_flows_complete")) {
+            stop_when_all_flows_complete=true;
+        } else if (!strcmp(argv[i],"-stop_when_flows_complete")) {
+            stop_when_flows_complete = true;
+        } else if (!strcmp(argv[i],"-progress_interval_us")) {
+            char* end = NULL;
+            errno = 0;
+            progress_interval_us = strtod(argv[i+1], &end);
+            if (errno || end == argv[i+1] || *end != '\0' ||
+                !std::isfinite(progress_interval_us) ||
+                progress_interval_us <= 0.0) {
+                cerr << "invalid progress interval " << argv[i+1] << endl;
+                exit(1);
+            }
+            i++;
         } else if (!strcmp(argv[i],"-nodes")) {
             no_of_nodes = atoi(argv[i+1]);
             cout << "no_of_nodes "<<no_of_nodes << endl;
@@ -1060,7 +1180,10 @@ int main(int argc, char **argv) {
             assert(tiers == 2 || tiers == 3);
             i++;
         } else if (!strcmp(argv[i],"-queue_type")) {
-            if (!strcmp(argv[i+1], "composite")) {
+            if (!strcmp(argv[i+1], "random")) {
+                qt = RANDOM;
+            }
+            else if (!strcmp(argv[i+1], "composite")) {
                 qt = COMPOSITE;
             } 
             else if (!strcmp(argv[i+1], "composite_ecn")) {
@@ -1099,21 +1222,27 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i],"-shared_egress_alpha")) {
             shared_egress_alpha = atof(argv[i+1]);
             i++;
+        } else if (!strcmp(argv[i],"-shared_trim_bytes")) {
+            shared_trim_threshold_bytes = strtoull(argv[i+1], NULL, 10);
+            i++;
         } else if (!strcmp(argv[i],"-shared_headroom_kb")) {
             shared_headroom_bytes = strtoull(argv[i+1], NULL, 10) * 1024;
             i++;
         } else if (!strcmp(argv[i],"-shared_headroom_bytes")) {
             shared_headroom_bytes = strtoull(argv[i+1], NULL, 10);
             i++;
+        } else if (!strcmp(argv[i],"-shared_xon_gap_bytes")) {
+            shared_xon_gap_bytes = strtoull(argv[i+1], NULL, 10);
+            i++;
         } else if (!strcmp(argv[i],"-host_queue_type")) {
             if (!strcmp(argv[i+1], "swift")) {
                 snd_type = SWIFT_SCHEDULER;
             } 
             else if (!strcmp(argv[i+1], "prio")) {
-                snd_type = PRIORITY;
+                snd_type = ROCE_NIC;
             }
             else if (!strcmp(argv[i+1], "fair_prio")) {
-                snd_type = FAIR_PRIO;
+                snd_type = ROCE_NIC;
             }
             else {
                 cout << "Unknown host queue type " << argv[i+1] << " expecting one of swift|prio|fair_prio" << endl;
@@ -1182,42 +1311,22 @@ int main(int argc, char **argv) {
                 FatTreeSwitch::set_strategy(FatTreeSwitch::RR);
                 roce_lb_mode = RoceSrc::LB_ECMP;
                 lb_scheme_name = "ecmp_rr";
-            } else if (!strcmp(argv[i+1], "sglb")) {
-                route_strategy = ECMP_FIB;
-                FatTreeSwitch::configure_sglb_scheme_defaults(false);
-                FatTreeSwitch::set_sglb_ecn_mode(
-                    FatTreeSwitch::SGLB_ECN_OFF);
-                FatTreeSwitch::set_strategy(FatTreeSwitch::SGLB);
-                roce_lb_mode = RoceSrc::LB_ECMP;
-                lb_scheme_name = "sglb";
-            } else if (!strcmp(argv[i+1], "sglb-ecn-filter") ||
-                       !strcmp(argv[i+1], "sglb-ecn-clear")) {
-                const bool neutral =
-                    !strcmp(argv[i+1], "sglb-ecn-filter");
-                route_strategy = ECMP_FIB;
-                FatTreeSwitch::configure_sglb_scheme_defaults(false);
-                FatTreeSwitch::set_sglb_ecn_mode(
-                    neutral ? FatTreeSwitch::SGLB_ECN_NEUTRAL :
-                              FatTreeSwitch::SGLB_ECN_CLEAR);
-                FatTreeSwitch::set_strategy(FatTreeSwitch::SGLB);
-                roce_lb_mode = RoceSrc::LB_ECMP;
-                lb_scheme_name = argv[i+1];
-            } else if (!strcmp(argv[i+1], "sglb-old")) {
-                route_strategy = ECMP_FIB;
-                FatTreeSwitch::configure_sglb_scheme_defaults(true);
-                FatTreeSwitch::set_strategy(FatTreeSwitch::SGLB);
-                roce_lb_mode = RoceSrc::LB_ECMP;
-                lb_scheme_name = "sglb-old";
-            } else if (!strcmp(argv[i+1], "sglb-paper")) {
+            } else if (!strcmp(argv[i+1], "glb")) {
                 route_strategy = ECMP_FIB;
                 FatTreeSwitch::set_strategy(FatTreeSwitch::PAPER_SGLB);
                 roce_lb_mode = RoceSrc::LB_ECMP;
-                lb_scheme_name = "sglb-paper";
+                lb_scheme_name = "glb";
             } else if (!strcmp(argv[i+1], "reps")) {
                 route_strategy = ECMP_FIB;
                 FatTreeSwitch::set_strategy(FatTreeSwitch::ECMP);
                 roce_lb_mode = RoceSrc::LB_REPS;
                 lb_scheme_name = "reps";
+            } else if (!strcmp(argv[i+1], "reps-glb")) {
+                route_strategy = ECMP_FIB;
+                FatTreeSwitch::set_strategy(FatTreeSwitch::PAPER_SGLB);
+                roce_lb_mode = RoceSrc::LB_REPS;
+                fabric_glb_enabled = true;
+                lb_scheme_name = "reps-glb";
             } else if (!strcmp(argv[i+1], "avail")) {
                 route_strategy = ECMP_FIB;
                 FatTreeSwitch::set_strategy(FatTreeSwitch::ECMP);
@@ -1253,6 +1362,12 @@ int main(int argc, char **argv) {
                 FatTreeSwitch::set_strategy(FatTreeSwitch::ECMP);
                 roce_lb_mode = RoceSrc::LB_MRC;
                 lb_scheme_name = "mrc";
+            } else if (!strcmp(argv[i+1], "mrc-glb")) {
+                route_strategy = ECMP_FIB;
+                FatTreeSwitch::set_strategy(FatTreeSwitch::PAPER_SGLB);
+                roce_lb_mode = RoceSrc::LB_MRC;
+                fabric_glb_enabled = true;
+                lb_scheme_name = "mrc-glb";
             } else if (!strcmp(argv[i+1], "rr")) {
                 route_strategy = ECMP_FIB;
                 FatTreeSwitch::set_strategy(FatTreeSwitch::ECMP);
@@ -1283,11 +1398,11 @@ int main(int argc, char **argv) {
                 FatTreeSwitch::set_strategy(FatTreeSwitch::ECMP);
                 roce_lb_mode = RoceSrc::LB_CONGA;
                 lb_scheme_name = "conga";
-            } else if (!strcmp(argv[i+1], "adaptive-routing")) {
+            } else if (!strcmp(argv[i+1], "ar")) {
                 route_strategy = ECMP_FIB;
                 FatTreeSwitch::set_strategy(FatTreeSwitch::ADAPTIVE_ROUTING);
                 roce_lb_mode = RoceSrc::LB_ECMP;
-                lb_scheme_name = "adaptive-routing";
+                lb_scheme_name = "ar";
             } else if (!strcmp(argv[i+1], "drill")) {
                 route_strategy = ECMP_FIB;
                 FatTreeSwitch::set_strategy(FatTreeSwitch::DRILL);
@@ -1304,25 +1419,25 @@ int main(int argc, char **argv) {
                 roce_cc_mode = RoceSrc::CC_NONE;
             } else if (!strcmp(argv[i+1], "dcqcn")) {
                 roce_cc_mode = RoceSrc::CC_DCQCN;
-            } else if (!strcmp(argv[i+1], "dctcp_variant_nodup_old") ||
-                       !strcmp(argv[i+1], "dcqcn_variant_nodup_old") ||
-                       !strcmp(argv[i+1], "dcqcn-variant-nodup-old") ||
-                       !strcmp(argv[i+1], "dctcp-variant-nodup-old")) {
-                roce_cc_mode = RoceSrc::CC_DCTCP_VARIANT_NODUP_OLD;
-            } else if (!strcmp(argv[i+1], "dctcp_variant") ||
-                       !strcmp(argv[i+1], "dcqcn_variant") ||
-                       !strcmp(argv[i+1], "dcqcn-variant") ||
-                       !strcmp(argv[i+1], "dctcp-variant") ||
-                       !strcmp(argv[i+1], "dctcp")) {
+            } else if (!strcmp(argv[i+1], "dctcp_variant")) {
                 roce_cc_mode = RoceSrc::CC_DCTCP_VARIANT;
+            } else if (!strcmp(argv[i+1], "nscc")) {
+                roce_cc_mode = RoceSrc::CC_NSCC;
             } else {
                 cout << "Unknown cc mode " << argv[i+1] << endl;
                 exit_error(argv[0]);
             }
             cout << "cc mode " << (roce_cc_mode == RoceSrc::CC_DCTCP_VARIANT ?
-                "dctcp_variant" : roce_cc_mode == RoceSrc::CC_DCTCP_VARIANT_NODUP_OLD ?
-                "dctcp_variant_nodup_old" : argv[i+1]) << endl;
+                "dctcp_variant" : argv[i+1]) << endl;
             roce_cc_mode_user_set = true;
+            i++;
+        } else if (!strcmp(argv[i],"-nscc_target_qdelay_us")){
+            if (i + 1 >= argc || atof(argv[i+1]) <= 0.0) {
+                cerr << "NSCC target queue delay must be positive" << endl;
+                exit(1);
+            }
+            RoceSrc::setNsccTargetQdelay(timeFromUs(atof(argv[i+1])));
+            cout << "NSCC target queue delay " << argv[i+1] << "us" << endl;
             i++;
         } else if (!strcmp(argv[i],"-roce_trim_recovery")){
             if (i + 1 >= argc) {
@@ -1345,22 +1460,9 @@ int main(int argc, char **argv) {
             roce_trim_recovery_user_set = true;
             i++;
         } else if (!strcmp(argv[i],"-roce_transport_semantics")){
-            if (i + 1 >= argc) {
-                cerr << "Missing RoCE transport semantics" << endl;
-                exit(1);
-            }
-            if (!strcmp(argv[i+1], "legacy")) {
-                roce_transport_semantics = RoceSrc::TRANSPORT_LEGACY;
-            } else if (!strcmp(argv[i+1], "mrc_exact_bounded") ||
-                       !strcmp(argv[i+1], "exact_bounded")) {
-                roce_transport_semantics =
-                    RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED;
-            } else {
-                cerr << "Invalid RoCE transport semantics " << argv[i+1]
-                     << "; expected legacy or mrc_exact_bounded" << endl;
-                exit(1);
-            }
-            i++;
+            cerr << "-roce_transport_semantics is obsolete; use "
+                 << "-roce_rx_mode gbn|sp|tracked-64" << endl;
+            exit(1);
         } else if (!strcmp(argv[i],"-logtime")){
             logtime = atof(argv[i+1]);            
             cout << "logtime "<< logtime << " ms" << endl;
@@ -1434,11 +1536,12 @@ int main(int argc, char **argv) {
             cout << "Composite RED ECN Kmax fraction " << ecn_thresh << endl;
             i++;
         } else if (!strcmp(argv[i],"-roce_rx_mode")){
-            if (!strcmp(argv[i+1], "gbn") || !strcmp(argv[i+1], "default")) {
+            if (!strcmp(argv[i+1], "gbn")) {
                 roce_rx_mode = RoceSrc::RX_GBN;
-            } else if (!strcmp(argv[i+1], "sp") || !strcmp(argv[i+1], "sack") ||
-                       !strcmp(argv[i+1], "selective")) {
+            } else if (!strcmp(argv[i+1], "sp")) {
                 roce_rx_mode = RoceSrc::RX_SP_RETX_QUEUE;
+            } else if (!strcmp(argv[i+1], "tracked-64")) {
+                roce_rx_mode = RoceSrc::RX_TRACKED_64;
             } else {
                 cout << "Unknown RoCE receive mode " << argv[i+1] << endl;
                 exit_error(argv[0]);
@@ -1541,6 +1644,13 @@ int main(int argc, char **argv) {
             RoceSrc::setDcqcnAiRate(speedFromMbps(ai_mbps));
             cout << "DCQCN additive increase " << ai_mbps << "Mbps" << endl;
             i++;
+        } else if (!strcmp(argv[i],"-dcqcn_hai_mbps")){
+            double hai_mbps = std::max(0.0, atof(argv[i+1]));
+            RoceSrc::setDcqcnHaiRate(speedFromMbps(hai_mbps));
+            i++;
+        } else if (!strcmp(argv[i],"-dcqcn_decrease_us")){
+            RoceSrc::setDcqcnDecreaseInterval(timeFromUs(std::max(0.0, atof(argv[i+1]))));
+            i++;
         } else if (!strcmp(argv[i],"-dcqcn_min_rate_mbps")){
             double min_mbps = atof(argv[i+1]);
             if (min_mbps < 0)
@@ -1594,6 +1704,35 @@ int main(int argc, char **argv) {
             }
             cout << "DCQCN NACK reaction " << argv[i+1] << endl;
             i++;
+        } else if (!strcmp(argv[i],"-conga_flowlet_us")) {
+            double value = atof(argv[i+1]);
+            if (value <= 0.0) exit_error(argv[0]);
+            FatTreeSwitch::_conga_config.flowlet_timeout_ps = timeFromUs(value);
+            i++;
+        } else if (!strcmp(argv[i],"-conga_uniform_sample")) {
+            FatTreeSwitch::_conga_config.uniform_sampling = true;
+        } else if (!strcmp(argv[i],"-conga_dre_global_phase")) {
+            FatTreeSwitch::_conga_config.dre_global_phase = true;
+        } else if (!strcmp(argv[i],"-conga_dre_us")) {
+            double value = atof(argv[i+1]);
+            if (value <= 0.0) exit_error(argv[0]);
+            FatTreeSwitch::_conga_config.dre_period_ps = timeFromUs(value);
+            i++;
+        } else if (!strcmp(argv[i],"-conga_alpha")) {
+            double value = atof(argv[i+1]);
+            if (value <= 0.0 || value > 1.0) exit_error(argv[0]);
+            FatTreeSwitch::_conga_config.alpha = value;
+            i++;
+        } else if (!strcmp(argv[i],"-conga_aging_us")) {
+            double value = atof(argv[i+1]);
+            if (value <= 0.0) exit_error(argv[0]);
+            FatTreeSwitch::_conga_config.feedback_age_ps = timeFromUs(value);
+            i++;
+        } else if (!strcmp(argv[i],"-conga_q_bits")) {
+            uint32_t value = atoi(argv[i+1]);
+            if (!value || value > 8) exit_error(argv[0]);
+            FatTreeSwitch::_conga_config.quantization_bits = value;
+            i++;
         } else if (!strcmp(argv[i],"-slow_core_downlinks")){
             slow_core_downlinks = atoi(argv[i+1]);
             cout << "Slow core-to-agg downlinks " << slow_core_downlinks << endl;
@@ -1625,12 +1764,12 @@ int main(int argc, char **argv) {
             }
             cout << "Slow ToR-to-agg uplink selection " << argv[i+1] << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_background")){
+        } else if (!strcmp(argv[i],"-glb_background")){
             sglb_background = true;
-            cout << "SGLB fixed-link background enabled" << endl;
-        } else if (!strcmp(argv[i],"-sglb_bg_links_per_direction")){
+            cout << "GLB fixed-link background enabled" << endl;
+        } else if (!strcmp(argv[i],"-glb_bg_links_per_direction")){
             if (i + 1 >= argc || argv[i+1][0] == '-') {
-                cerr << "SGLB background links per direction must be an integer >= 1"
+                cerr << "GLB background links per direction must be an integer >= 1"
                      << endl;
                 exit_error(argv[0]);
             }
@@ -1640,33 +1779,33 @@ int main(int argc, char **argv) {
             if (errno == ERANGE || end == argv[i+1] || *end != '\0' ||
                 requested < 1 ||
                 requested > numeric_limits<uint32_t>::max()) {
-                cerr << "SGLB background links per direction must be an integer >= 1"
+                cerr << "GLB background links per direction must be an integer >= 1"
                      << endl;
                 exit_error(argv[0]);
             }
             sglb_bg_links_per_direction = (uint32_t)requested;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_bg_rate_gbps")){
+        } else if (!strcmp(argv[i],"-glb_bg_rate_gbps")){
             sglb_bg_rate_gbps = atof(argv[i+1]);
             if (sglb_bg_rate_gbps < 0.0)
                 sglb_bg_rate_gbps = 0.0;
-            cout << "SGLB background rate " << sglb_bg_rate_gbps << "Gbps" << endl;
+            cout << "GLB background rate " << sglb_bg_rate_gbps << "Gbps" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_bg_on_us")){
+        } else if (!strcmp(argv[i],"-glb_bg_on_us")){
             sglb_bg_on_us = atof(argv[i+1]);
             if (sglb_bg_on_us < 0.0)
                 sglb_bg_on_us = 0.0;
-            cout << "SGLB background ON " << sglb_bg_on_us << "us" << endl;
+            cout << "GLB background ON " << sglb_bg_on_us << "us" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_bg_off_us")){
+        } else if (!strcmp(argv[i],"-glb_bg_off_us")){
             sglb_bg_off_us = atof(argv[i+1]);
             if (sglb_bg_off_us < 0.0)
                 sglb_bg_off_us = 0.0;
-            cout << "SGLB background OFF " << sglb_bg_off_us << "us" << endl;
+            cout << "GLB background OFF " << sglb_bg_off_us << "us" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_bg_packet_size")){
+        } else if (!strcmp(argv[i],"-glb_bg_packet_size")){
             sglb_bg_packet_size = atoi(argv[i+1]);
-            cout << "SGLB background packet size " << sglb_bg_packet_size << " bytes" << endl;
+            cout << "GLB background packet size " << sglb_bg_packet_size << " bytes" << endl;
             i++;
         } else if (!strcmp(argv[i],"-path_hotspot_spines")){
             int requested = atoi(argv[i+1]);
@@ -1716,42 +1855,52 @@ int main(int argc, char **argv) {
             cout << "path selection timeline every "
                  << path_selection_timeline_every << " selections" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_update_us")){
+        } else if (!strcmp(argv[i],"-glb_update_us")){
             double sglb_update_us = atof(argv[i+1]);
             if (sglb_update_us < 0)
                 sglb_update_us = 0;
             FatTreeSwitch::_sglb_update_interval = timeFromUs(sglb_update_us);
+            FatTreeSwitch::_paper_sglb_sample_interval = timeFromUs(sglb_update_us);
             cout << "sglb local quality update interval " << sglb_update_us << "us" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_gcn_update_us")){
+        } else if (!strcmp(argv[i],"-glb_gcn_update_us")){
             double sglb_update_us = atof(argv[i+1]);
             if (sglb_update_us < 0)
                 sglb_update_us = 0;
             FatTreeSwitch::_sglb_gcn_update_interval = timeFromUs(sglb_update_us);
+            FatTreeSwitch::_paper_sglb_gcn_interval = timeFromUs(sglb_update_us);
             cout << "sglb GCN export update interval " << sglb_update_us << "us" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_gcn_aging_us")){
+        } else if (!strcmp(argv[i],"-glb_remote_lease_us")){
+            const double lease_us = atof(argv[i+1]);
+            if (!std::isfinite(lease_us) || lease_us <= 0) {
+                cerr << "GLB remote lease must be finite and positive" << endl;
+                return 1;
+            }
+            FatTreeSwitch::_paper_sglb_remote_lease = timeFromUs(lease_us);
+            i++;
+        } else if (!strcmp(argv[i],"-glb_gcn_aging_us")){
             double sglb_aging_us = atof(argv[i+1]);
             if (sglb_aging_us < 0)
                 sglb_aging_us = 0;
             FatTreeSwitch::_sglb_gcn_aging_interval = timeFromUs(sglb_aging_us);
             cout << "sglb GCN aging interval " << sglb_aging_us << "us" << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_score_mode")){
-            if (!strcmp(argv[i+1], "legacy")) {
+        } else if (!strcmp(argv[i],"-glb_score_mode")){
+            if (!strcmp(argv[i+1], "gbn")) {
                 FatTreeSwitch::_sglb_score_mode =
                     FatTreeSwitch::SGLB_SCORE_LEGACY;
             } else if (!strcmp(argv[i+1], "nmrc_quantized_topk")) {
                 FatTreeSwitch::_sglb_score_mode =
                     FatTreeSwitch::SGLB_SCORE_NMRC_QUANTIZED_TOPK;
             } else {
-                cerr << "unknown SGLB score mode " << argv[i+1] << endl;
+                cerr << "unknown GLB score mode " << argv[i+1] << endl;
                 exit(1);
             }
             cout << "sglb score mode "
                  << FatTreeSwitch::sglb_score_mode_name() << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_ofat_factor")) {
+        } else if (!strcmp(argv[i],"-glb_ofat_factor")) {
             const char* value = argv[i+1];
             struct OfatName {
                 const char* name;
@@ -1791,17 +1940,17 @@ int main(int argc, char **argv) {
                 }
             }
             if (!matched) {
-                cerr << "unknown SGLB OFAT factor " << value << endl;
+                cerr << "unknown GLB OFAT factor " << value << endl;
                 exit(1);
             }
             cout << "sglb OFAT factor "
                  << FatTreeSwitch::sglb_ofat_factor_name() << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_nmrc_q_range")){
+        } else if (!strcmp(argv[i],"-glb_nmrc_q_range")){
             double q_min = atof(argv[i+1]);
             double q_max = atof(argv[i+2]);
             if (q_min < 0.0 || q_max > 1.0 || q_min >= q_max) {
-                cerr << "invalid SGLB n-MRC q range " << q_min
+                cerr << "invalid GLB n-MRC q range " << q_min
                      << " " << q_max << endl;
                 exit(1);
             }
@@ -1809,13 +1958,13 @@ int main(int argc, char **argv) {
             FatTreeSwitch::_sglb_nmrc_q_max = q_max;
             cout << "sglb n-MRC q range " << q_min << " " << q_max << endl;
             i += 2;
-        } else if (!strcmp(argv[i],"-sglb_nmrc_level_thresholds")){
+        } else if (!strcmp(argv[i],"-glb_nmrc_level_thresholds")){
             double degraded = atof(argv[i+1]);
             double bad = atof(argv[i+2]);
             double avoid = atof(argv[i+3]);
             if (degraded < 0.0 || degraded >= bad || bad >= avoid ||
                 avoid > 1.0) {
-                cerr << "invalid SGLB n-MRC level thresholds "
+                cerr << "invalid GLB n-MRC level thresholds "
                      << degraded << " " << bad << " " << avoid << endl;
                 exit(1);
             }
@@ -1825,62 +1974,107 @@ int main(int argc, char **argv) {
             cout << "sglb n-MRC level thresholds " << degraded << " "
                  << bad << " " << avoid << endl;
             i += 3;
-        } else if (!strcmp(argv[i],"-sglb_nmrc_levels")) {
+        } else if (!strcmp(argv[i],"-glb_nmrc_levels")) {
             uint32_t levels = atoi(argv[i+1]);
             if (levels != 4 && levels != 8 && levels != 16) {
-                cerr << "invalid SGLB n-MRC levels " << levels
+                cerr << "invalid GLB n-MRC levels " << levels
                      << "; expected 4, 8, or 16" << endl;
                 exit(1);
             }
             FatTreeSwitch::_sglb_nmrc_levels = levels;
             cout << "sglb n-mrc levels " << levels << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_weights")){
+        } else if (!strcmp(argv[i],"-glb_weights")){
             FatTreeSwitch::_sglb_queue_weight = atof(argv[i+1]);
             FatTreeSwitch::_sglb_util_weight = atof(argv[i+2]);
             FatTreeSwitch::_sglb_remote_queue_weight = FatTreeSwitch::_sglb_queue_weight;
             FatTreeSwitch::_sglb_remote_util_weight = FatTreeSwitch::_sglb_util_weight;
             FatTreeSwitch::_sglb_remote_busy_weight = atof(argv[i+3]);
+            FatTreeSwitch::_paper_sglb_weight_local_queue =
+                FatTreeSwitch::_sglb_queue_weight;
+            FatTreeSwitch::_paper_sglb_weight_local_util =
+                FatTreeSwitch::_sglb_util_weight;
+            FatTreeSwitch::_paper_sglb_weight_remote_queue =
+                FatTreeSwitch::_sglb_remote_queue_weight;
+            FatTreeSwitch::_paper_sglb_weight_remote_util =
+                FatTreeSwitch::_sglb_remote_util_weight;
+            FatTreeSwitch::_paper_sglb_weight_remote_busy =
+                FatTreeSwitch::_sglb_remote_busy_weight;
             cout << "sglb weights queue " << FatTreeSwitch::_sglb_queue_weight
                  << " util " << FatTreeSwitch::_sglb_util_weight
                  << " remote_busy " << FatTreeSwitch::_sglb_remote_busy_weight << endl;
             i += 3;
-        } else if (!strcmp(argv[i],"-sglb_factors")){
+        } else if (!strcmp(argv[i],"-glb_quality_profile")){
+            if(i+1>=argc) { cerr<<"missing GLB quality profile"<<endl;return 1; }
+            glb_quality_profile=argv[++i];glb_quality_options=true;
+            if(glb_quality_profile!="legacy" && glb_quality_profile!="calibrated" && glb_quality_profile!="combined") {
+                cerr<<"GLB quality profile must be legacy, calibrated or combined"<<endl;return 1;
+            }
+        } else if (!strcmp(argv[i],"-glb_quality_thresholds")){
+            if(i+3>=argc) { cerr<<"GLB requires three thresholds"<<endl;return 1; }
+            std::array<double,3> v;
+            for(unsigned k=0;k<3;++k) {
+                char* end=NULL;v[k]=strtod(argv[i+1+k],&end);
+                if(!end || *end) { cerr<<"invalid GLB threshold"<<endl;return 1; }
+            }
+            if(!GlbQualityModel::instance().setThresholds(v)) {
+                cerr<<"GLB thresholds must be finite and 0 < t0 < t1 < t2 < 1"<<endl;return 1;
+            }
+            i+=3;glb_custom_thresholds=true;glb_quality_options=true;
+        } else if (!strcmp(argv[i],"-glb_queue_reference_bytes")){
+            if(i+1>=argc) { cerr<<"missing GLB queue reference"<<endl;return 1; }
+            char* end=NULL;errno=0;
+            const char* text=argv[++i];uint64_t bytes=strtoull(text,&end,10);
+            if(errno || text[0]=='-' || !end || *end || !bytes) {
+                cerr<<"GLB queue reference must be a positive byte count"<<endl;return 1;
+            }
+            GlbQualityModel::instance().queue_reference_bytes=bytes;glb_quality_options=true;
+        } else if (!strcmp(argv[i],"-glb_factors")){
             FatTreeSwitch::_sglb_queue_weight = atof(argv[i+1]);
             FatTreeSwitch::_sglb_util_weight = atof(argv[i+2]);
             FatTreeSwitch::_sglb_remote_queue_weight = atof(argv[i+3]);
             FatTreeSwitch::_sglb_remote_util_weight = atof(argv[i+4]);
             FatTreeSwitch::_sglb_remote_busy_weight = atof(argv[i+5]);
+            FatTreeSwitch::_paper_sglb_weight_local_queue =
+                FatTreeSwitch::_sglb_queue_weight;
+            FatTreeSwitch::_paper_sglb_weight_local_util =
+                FatTreeSwitch::_sglb_util_weight;
+            FatTreeSwitch::_paper_sglb_weight_remote_queue =
+                FatTreeSwitch::_sglb_remote_queue_weight;
+            FatTreeSwitch::_paper_sglb_weight_remote_util =
+                FatTreeSwitch::_sglb_remote_util_weight;
+            FatTreeSwitch::_paper_sglb_weight_remote_busy =
+                FatTreeSwitch::_sglb_remote_busy_weight;
             cout << "sglb factors local_q " << FatTreeSwitch::_sglb_queue_weight
                  << " local_util " << FatTreeSwitch::_sglb_util_weight
                  << " remote_q " << FatTreeSwitch::_sglb_remote_queue_weight
                  << " remote_util " << FatTreeSwitch::_sglb_remote_util_weight
                  << " remote_busy " << FatTreeSwitch::_sglb_remote_busy_weight << endl;
             i += 5;
-        } else if (!strcmp(argv[i],"-sglb_normalize")){
+        } else if (!strcmp(argv[i],"-glb_normalize")){
             FatTreeSwitch::_sglb_normalize_scores = true;
             cout << "sglb normalized queue/util factors enabled" << endl;
-        } else if (!strcmp(argv[i],"-sglb_local_damping")){
+        } else if (!strcmp(argv[i],"-glb_local_damping")){
             FatTreeSwitch::_sglb_local_damping = true;
             cout << "sglb local-pressure downstream damping enabled" << endl;
-        } else if (!strcmp(argv[i],"-sglb_downstream_weight")){
+        } else if (!strcmp(argv[i],"-glb_downstream_weight")){
             FatTreeSwitch::_sglb_downstream_weight = atof(argv[i+1]);
             cout << "sglb downstream weight " << FatTreeSwitch::_sglb_downstream_weight << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_quality_bucket")){
+        } else if (!strcmp(argv[i],"-glb_quality_bucket")){
             FatTreeSwitch::_sglb_quality_bucket = atof(argv[i+1]);
             if (FatTreeSwitch::_sglb_quality_bucket <= 0.0)
                 FatTreeSwitch::_sglb_quality_bucket = 1.0;
             cout << "sglb quality bucket " << FatTreeSwitch::_sglb_quality_bucket << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_quality_levels")){
+        } else if (!strcmp(argv[i],"-glb_quality_levels")){
             FatTreeSwitch::_sglb_quality_levels = atoi(argv[i+1]);
             if (!FatTreeSwitch::_sglb_quality_levels)
                 FatTreeSwitch::_sglb_quality_levels = 1;
             FatTreeSwitch::_sglb_max_quality = FatTreeSwitch::_sglb_quality_levels - 1;
             cout << "sglb quality levels " << FatTreeSwitch::_sglb_quality_levels << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_topk")){
+        } else if (!strcmp(argv[i],"-glb_topk")){
             char* end = NULL;
             long k = strtol(argv[i+1], &end, 10);
             if (end == argv[i+1] || *end || k < 1 || k > 65535) {
@@ -1889,15 +2083,18 @@ int main(int argc, char **argv) {
             }
             FatTreeSwitch::_sglb_topk = static_cast<uint32_t>(k);
             FatTreeSwitch::_sglb_candidate_policy = FatTreeSwitch::SGLB_CANDIDATE_SCORE_TOPK;
+            FatTreeSwitch::_paper_sglb_k = static_cast<uint32_t>(k);
+            FatTreeSwitch::_paper_sglb_selection_mode =
+                FatTreeSwitch::PAPER_SGLB_TOPK;
             cout << "sglb continuous score topk " << k << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_min_choices")){
+        } else if (!strcmp(argv[i],"-glb_min_choices")){
             FatTreeSwitch::_sglb_min_choices = atoi(argv[i+1]);
             if (!FatTreeSwitch::_sglb_min_choices)
                 FatTreeSwitch::_sglb_min_choices = 1;
             cout << "sglb minimum sprayed choices " << FatTreeSwitch::_sglb_min_choices << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_candidate_policy")){
+        } else if (!strcmp(argv[i],"-glb_candidate_policy")){
             if (!strcmp(argv[i+1], "strict_k"))
                 FatTreeSwitch::_sglb_candidate_policy =
                     FatTreeSwitch::SGLB_CANDIDATE_STRICT_K;
@@ -1908,12 +2105,12 @@ int main(int argc, char **argv) {
                 FatTreeSwitch::_sglb_candidate_policy =
                     FatTreeSwitch::SGLB_CANDIDATE_EXACT_MIN;
             else {
-                cerr << "unknown SGLB candidate policy " << argv[i+1] << endl;
+                cerr << "unknown GLB candidate policy " << argv[i+1] << endl;
                 exit(1);
             }
             cout << "sglb candidate policy " << argv[i+1] << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_candidate_dispatch")){
+        } else if (!strcmp(argv[i],"-glb_candidate_dispatch")){
             if (!strcmp(argv[i+1], "random"))
                 FatTreeSwitch::_sglb_candidate_dispatch =
                     FatTreeSwitch::SGLB_DISPATCH_RANDOM;
@@ -1921,12 +2118,12 @@ int main(int argc, char **argv) {
                 FatTreeSwitch::_sglb_candidate_dispatch =
                     FatTreeSwitch::SGLB_DISPATCH_SHUFFLED_RR;
             else {
-                cerr << "unknown SGLB candidate dispatch " << argv[i+1] << endl;
+                cerr << "unknown GLB candidate dispatch " << argv[i+1] << endl;
                 exit(1);
             }
             cout << "sglb candidate dispatch " << argv[i+1] << endl;
             i++;
-        } else if (!strcmp(argv[i],"-sglb_gcn_cadence")){
+        } else if (!strcmp(argv[i],"-glb_gcn_cadence")){
             if (!strcmp(argv[i+1], "independent"))
                 FatTreeSwitch::_sglb_gcn_cadence =
                     FatTreeSwitch::SGLB_GCN_INDEPENDENT;
@@ -1934,7 +2131,7 @@ int main(int argc, char **argv) {
                 FatTreeSwitch::_sglb_gcn_cadence =
                     FatTreeSwitch::SGLB_GCN_SYNCHRONIZED;
             else {
-                cerr << "unknown SGLB GCN cadence " << argv[i+1] << endl;
+                cerr << "unknown GLB GCN cadence " << argv[i+1] << endl;
                 exit(1);
             }
             cout << "sglb GCN cadence " << argv[i+1] << endl;
@@ -2476,7 +2673,7 @@ int main(int argc, char **argv) {
             stor_score_profile_user_set = true;
             if (!strcmp(argv[i+1], "original") ||
                 !strcmp(argv[i+1], "image") ||
-                !strcmp(argv[i+1], "legacy")) {
+                !strcmp(argv[i+1], "gbn")) {
                 FatTreeSwitch::set_stor_score_profile(
                     FatTreeSwitch::STOR_SCORE_PROFILE_ORIGINAL);
             } else if (!strcmp(argv[i+1], "balanced") ||
@@ -2611,6 +2808,14 @@ int main(int argc, char **argv) {
             cout << "Lossless ECN thresholds " << lossless_ecn_kmin_bytes
                  << " bytes " << lossless_ecn_kmax_bytes << " bytes" << endl;
             i += 2;
+         } else if (!strcmp(argv[i],"-lossless_ecn_pmax")){
+            lossless_ecn_pmax = atof(argv[i+1]);
+            if (lossless_ecn_pmax < 0.0 || lossless_ecn_pmax > 1.0) {
+                cerr << "Lossless ECN Pmax must be in [0,1]" << endl;
+                exit(1);
+            }
+            cout << "Lossless ECN Pmax " << lossless_ecn_pmax << endl;
+            i++;
          } else if (!strcmp(argv[i],"-pfc")){
             if (!strcmp(argv[i+1], "off"))
                 pfc_enabled = false;
@@ -2879,9 +3084,38 @@ int main(int argc, char **argv) {
         RoceSrc::setStorBinarySelector(false);
     }
 
+    if ((lossless_ecn_kmin_bytes || lossless_ecn_kmax_bytes) &&
+        lossless_ecn_kmax_bytes < lossless_ecn_kmin_bytes) {
+        cerr << "Lossless ECN Kmax must be at least Kmin" << endl;
+        exit(1);
+    }
     cout << "Parsed args\n";
+    if(ExperimentDownlink::instance().enabled && !MrcGlbExperiment::instance().enabled()) {
+        cerr<<"experiment_downlink requires an explicit MRC GLB experiment"<<endl;return 1;
+    }
+    if(MrcGlbExperiment::instance().qa_no_cut && !MrcGlbExperiment::instance().enabled()) {
+        cerr<<"QA-no-cut is diagnostic only and requires an explicit MRC conflict experiment"<<endl;return 1;
+    }
+    if(MrcGlbExperiment::instance().enabled()) {
+        cout<<"ConflictQaConfig no_cut="<<MrcGlbExperiment::instance().qa_no_cut
+            <<" flow="<<MrcGlbExperiment::instance().qa_flow<<" exact_time_ps="<<MrcGlbExperiment::instance().qa_time<<endl;
+        if(lb_scheme_name!="mrc-glb" || roce_cc_mode!=RoceSrc::CC_NSCC ||
+           glb_quality_profile!="legacy" || glb_custom_thresholds || GlbQualityModel::instance().queue_reference_bytes ||
+           ar_granularity!=FatTreeSwitch::PER_PACKET ||
+           FatTreeSwitch::_paper_sglb_ablation!=FatTreeSwitch::PAPER_SGLB_ABLATION_NONE) {
+            cerr<<"conflict experiment requires explicit mrc-glb/nscc, packet, legacy quality, no ablation"<<endl;return 1;
+        }
+        cout<<"ConflictConfig mode="<<MrcGlbExperiment::instance().name()
+            <<" endpoint=mrc cc=nscc background_hash=freeBSDHash data_location=source-leaf-up controls=stable"
+            <<" ev_probe=stable reliability_probe=ordinary-data-retransmission gcn=explicit-routes"
+            <<" monitor="<<MrcGlbExperiment::instance().monitor()<<endl;
+    }
+    if (fabric_glb_enabled)
+        cout << "CombinedLB endpoint_lb="
+             << (roce_lb_mode == RoceSrc::LB_MRC ? "mrc" : "reps")
+             << " fabric_lb=glb" << endl;
     if (sglb_background)
-        cout << "SGLB background links per direction "
+        cout << "GLB background links per direction "
              << sglb_bg_links_per_direction << endl;
     if (!sglb_bg_packet_size)
         sglb_bg_packet_size = packet_size;
@@ -2897,8 +3131,8 @@ int main(int argc, char **argv) {
             cout << "MRC default receive mode sp (SACK/selective retransmission)" << endl;
         }
         if (!roce_cc_mode_user_set) {
-            roce_cc_mode = RoceSrc::CC_DCTCP_VARIANT;
-            cout << "MRC default cc dctcp_variant" << endl;
+            roce_cc_mode = RoceSrc::CC_NSCC;
+            cout << "MRC default cc nscc" << endl;
         }
         if (!ecn_thresh_user_set) {
             ecn_thresh = 0.8;
@@ -2963,23 +3197,68 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (roce_transport_semantics ==
-            RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED &&
-        roce_rx_mode != RoceSrc::RX_SP_RETX_QUEUE) {
-        if (roce_rx_mode_user_set) {
-            cerr << "mrc_exact_bounded transport requires -roce_rx_mode sp"
-                 << endl;
-            exit(1);
-        }
-        roce_rx_mode = RoceSrc::RX_SP_RETX_QUEUE;
-        cout << "mrc_exact_bounded default receive mode sp "
-             << "(SACK/selective retransmission)" << endl;
+    if (!roce_cc_mode_user_set &&
+        (roce_lb_mode == RoceSrc::LB_ECMP ||
+         roce_lb_mode == RoceSrc::LB_CONGA ||
+         roce_lb_mode == RoceSrc::LB_CONWEAVE)) {
+        roce_cc_mode = RoceSrc::CC_DCQCN;
     }
+    if (!roce_cc_mode_user_set &&
+        (roce_lb_mode == RoceSrc::LB_MPRDMA ||
+         roce_lb_mode == RoceSrc::LB_REPS ||
+         roce_lb_mode == RoceSrc::LB_STOR ||
+         roce_lb_mode == RoceSrc::LB_NETAWARE ||
+         roce_lb_mode == RoceSrc::LB_OPS ||
+         roce_lb_mode == RoceSrc::LB_RR)) {
+        roce_cc_mode = RoceSrc::CC_DCTCP_VARIANT;
+    }
+    if (!roce_cc_mode_user_set &&
+        FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB &&
+        !fabric_glb_enabled) {
+        roce_cc_mode = ar_granularity == FatTreeSwitch::PER_FLOWLET ?
+            RoceSrc::CC_DCQCN : RoceSrc::CC_DCTCP_VARIANT;
+    }
+    if (!roce_cc_mode_user_set &&
+        (FatTreeSwitch::_strategy == FatTreeSwitch::ADAPTIVE_ROUTING ||
+         FatTreeSwitch::_strategy == FatTreeSwitch::DRILL)) {
+        roce_cc_mode = ar_granularity == FatTreeSwitch::PER_FLOWLET ?
+            RoceSrc::CC_DCQCN : RoceSrc::CC_DCTCP_VARIANT;
+    }
+    cout << "cc profile "
+         << (roce_cc_mode == RoceSrc::CC_DCQCN ? "dcqcn" :
+             (roce_cc_mode == RoceSrc::CC_NSCC ? "nscc" : "dctcp_variant")) << endl;
+
+    if (FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB &&
+        !roce_rx_mode_user_set) {
+        roce_rx_mode = ar_granularity == FatTreeSwitch::PER_FLOWLET ?
+            RoceSrc::RX_GBN : RoceSrc::RX_SP_RETX_QUEUE;
+        cout << "GLB default receive mode "
+             << (roce_rx_mode == RoceSrc::RX_SP_RETX_QUEUE ? "sp" : "gbn")
+             << " for "
+             << (ar_granularity == FatTreeSwitch::PER_FLOWLET ?
+                    "flowlet" : "packet")
+             << " granularity" << endl;
+    }
+    if ((FatTreeSwitch::_strategy == FatTreeSwitch::ADAPTIVE_ROUTING ||
+         FatTreeSwitch::_strategy == FatTreeSwitch::DRILL) &&
+        !roce_rx_mode_user_set) {
+        roce_rx_mode = ar_granularity == FatTreeSwitch::PER_FLOWLET ?
+            RoceSrc::RX_GBN : RoceSrc::RX_SP_RETX_QUEUE;
+    }
+    if (FatTreeSwitch::_strategy == FatTreeSwitch::ADAPTIVE_ROUTING ||
+        FatTreeSwitch::_strategy == FatTreeSwitch::DRILL) {
+        cout << "AR granularity "
+             << (ar_granularity == FatTreeSwitch::PER_FLOWLET ?
+                    "flowlet" : "packet") << endl;
+    }
+
+    roce_transport_semantics = roce_rx_mode != RoceSrc::RX_GBN ?
+        RoceSrc::TRANSPORT_SACK : RoceSrc::TRANSPORT_GBN;
     if (roce_transport_semantics ==
-            RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED &&
+            RoceSrc::TRANSPORT_SACK &&
         roce_trim_recovery_user_set &&
         RoceSrc::trimRecoveryMode() != RoceSrc::TRIM_RECOVERY_EXACT_PSN) {
-        cerr << "mrc_exact_bounded transport requires exact Trim recovery; "
+        cerr << "sack transport requires exact Trim recovery; "
              << "use legacy for cumulative recovery" << endl;
         exit(1);
     }
@@ -2993,6 +3272,7 @@ int main(int argc, char **argv) {
                         roce_lb_mode == RoceSrc::LB_NDP ||
                         roce_lb_mode == RoceSrc::LB_REPS ||
                         roce_lb_mode == RoceSrc::LB_MPRDMA ||
+                        roce_lb_mode == RoceSrc::LB_OPS ||
                         roce_lb_mode == RoceSrc::LB_CONGA);
     if (source_pathid_lb && !path_entropy_user_set && path_entropy_size > 10000) {
         path_entropy_size = 1;
@@ -3032,10 +3312,13 @@ int main(int argc, char **argv) {
     if (stor_feedback_max_us < stor_feedback_min_us)
         stor_feedback_max_us = stor_feedback_min_us;
 
-    if (roce_rx_mode == RoceSrc::RX_SP_RETX_QUEUE) {
-        if (!roce_rto_user_set) {
-            roce_rto_us = 70;
-        }
+    if (!roce_rto_user_set)
+        roce_rto_us = pfc_enabled ? 200 : 70;
+    cout << "RoCE RTO config pfc=" << (pfc_enabled ? "on" : "off")
+         << " rto_us=" << roce_rto_us
+         << " source=" << (roce_rto_user_set ? "explicit" : "default") << endl;
+
+    if (roce_rx_mode != RoceSrc::RX_GBN) {
         if (!roce_rto_high_user_set)
             roce_rto_high_us = 0;
         if (!roce_ooo_user_set) {
@@ -3046,13 +3329,18 @@ int main(int argc, char **argv) {
         if (!roce_ooo_window_user_set && !roce_ooo_ratio_user_set) {
             roce_ooo_window_ratio = 1.0;
         }
-        cout << "RoCE SP effective RTO " << roce_rto_us << "us";
+        cout << "RoCE " << (roce_rx_mode == RoceSrc::RX_SP_RETX_QUEUE ?
+            "SP" : "tracked-64") << " effective RTO " << roce_rto_us << "us";
         if (roce_rto_high_us)
             cout << " (high " << roce_rto_high_us << "us)";
         cout << ", OOO tolerance " << roce_ooo_us
              << "us, NACK interval " << roce_nack_interval_us << "us" << endl;
-        cout << "RoCE SP SACK feedback uses aPSN + bitmap_start_psn + valid_len + "
+        cout << "RoCE SACK feedback uses aPSN + bitmap_start_psn + valid_len + "
              << roce_sack_bitmap_bits << "-bit data bitmap" << endl;
+        if (roce_rx_mode == RoceSrc::RX_SP_RETX_QUEUE)
+            cout << "SP policy bounded-64" << endl;
+        else
+            cout << "tracked-64 OOO storage high-reorder" << endl;
     }
 
     if (roce_ooo_window_ratio > 0.0) {
@@ -3084,9 +3372,12 @@ int main(int argc, char **argv) {
     FatTreeSwitch::_ecn_threshold_fraction = ecn_thresh;
     FatTreeSwitch::_lossless_ecn_kmin_bytes = lossless_ecn_kmin_bytes;
     FatTreeSwitch::_lossless_ecn_kmax_bytes = lossless_ecn_kmax_bytes;
+    FatTreeSwitch::_lossless_ecn_pmax = lossless_ecn_pmax;
     FatTreeSwitch::_shared_buffer_bytes = shared_buffer_mb * 1024 * 1024;
     FatTreeSwitch::_shared_ingress_alpha = shared_ingress_alpha;
     FatTreeSwitch::_shared_egress_alpha = shared_egress_alpha;
+    FatTreeSwitch::_shared_trim_threshold_bytes = shared_trim_threshold_bytes;
+    FatTreeSwitch::_shared_xon_gap_bytes = shared_xon_gap_bytes;
     if (!shared_headroom_bytes) {
         shared_headroom_bytes = (uint64_t)(
             2.0 * (double)linkspeed * timeAsSec(hop_latency) / 8.0) +
@@ -3129,7 +3420,11 @@ int main(int argc, char **argv) {
     FatTreeSwitch::_netaware_score_degraded_threshold = netaware_score_degraded_threshold;
     FatTreeSwitch::_netaware_score_bad_threshold = netaware_score_bad_threshold;
     FatTreeSwitch::_netaware_score_avoid_threshold = netaware_score_avoid_threshold;
-    FatTreeSwitch::_pathid_only_hash = source_pathid_lb;
+    // CONGA controls only the source-ToR uplink.  Its return ACKs and all
+    // other hops retain ordinary ECMP hashing; forcing path-id routing across
+    // the whole fabric changes the ACK clock even with zero congestion signal.
+    FatTreeSwitch::_pathid_only_hash =
+        source_pathid_lb && roce_lb_mode != RoceSrc::LB_CONGA;
     FatTreeSwitch::_nmrc_hybrid_enabled =
         roce_lb_mode == RoceSrc::LB_NMRC;
     FatTreeSwitch::_nmrc_fastcnp_enabled = nmrc_fastcnp;
@@ -3148,7 +3443,7 @@ int main(int argc, char **argv) {
         FatTreeSwitch::_sglb_nmrc_levels = 4;
     }
     if (FatTreeSwitch::_strategy == FatTreeSwitch::SGLB) {
-        cout << "SGLB effective config: score mode "
+        cout << "GLB effective config: score mode "
              << FatTreeSwitch::sglb_score_mode_name()
              << ", OFAT factor " << FatTreeSwitch::sglb_ofat_factor_name()
              << ", local quality update "
@@ -3186,12 +3481,41 @@ int main(int argc, char **argv) {
              << ", local damping " << (FatTreeSwitch::_sglb_local_damping ? "on" : "off")
              << endl;
     }
+    if(glb_quality_options && FatTreeSwitch::_strategy!=FatTreeSwitch::PAPER_SGLB) {
+        cerr<<"GLB quality calibration is restricted to the GLB data plane"<<endl;return 1;
+    }
     if (FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB) {
+        GlbQualityModel& quality=GlbQualityModel::instance();
+        if(glb_quality_profile=="calibrated" || glb_quality_profile=="combined") {
+            const bool combined=glb_quality_profile=="combined";
+            if(qt!=SHARED_BUFFER_ECN || glb_custom_thresholds ||
+               (combined ? !quality.queue_reference_bytes : quality.queue_reference_bytes!=0)) {
+                cerr<<"calibrated/combined thresholds require shared_buffer_ecn, no custom thresholds, and "
+                    <<(combined?"an explicit queue reference":"legacy normalization")<<endl;return 1;
+            }
+            const double healthy=FatTreeSwitch::_paper_sglb_weight_local_util+FatTreeSwitch::_paper_sglb_weight_remote_util;
+            const double queue_weights=FatTreeSwitch::_paper_sglb_weight_local_queue+
+                FatTreeSwitch::_paper_sglb_weight_remote_queue+FatTreeSwitch::_paper_sglb_weight_remote_busy;
+            try {
+                // D keeps B's thresholds: never substitute C's queue reference here.
+                if(!quality.setThresholds(GlbQualityModel::calibratedThresholds(
+                    FatTreeSwitch::_lossless_ecn_kmin_bytes,FatTreeSwitch::_lossless_ecn_kmax_bytes,
+                    FatTreeSwitch::_shared_buffer_bytes+FatTreeSwitch::_shared_headroom_bytes,healthy,queue_weights)))
+                    throw std::invalid_argument("calibrated reference scores outside (0,1)");
+            } catch(const std::exception& error) {cerr<<error.what()<<endl;return 1;}
+        }
+        if(quality.queue_reference_bytes && glb_custom_thresholds) {
+            cerr<<"independent GLB ablations cannot combine queue reference and custom thresholds"<<endl;return 1;
+        }
+        cout<<"GlbQualityConfig profile="<<glb_quality_profile
+            <<" thresholds="<<quality.thresholds[0]<<"/"<<quality.thresholds[1]<<"/"<<quality.thresholds[2]
+            <<" queue_reference_bytes="<<quality.queue_reference_bytes
+            <<" queue_reference_semantics="<<(quality.queue_reference_bytes?"egress-congestion-reference-not-capacity":"legacy-maxsize")<<endl;
         if (tiers != 2) {
-            cerr << "sglb-paper requires -tiers 2" << endl;
+            cerr << "sglb requires -tiers 2" << endl;
             exit(1);
         }
-        cout << "Paper SGLB effective config: five-factor weights "
+        cout << "Paper GLB effective config: five-factor weights "
              << FatTreeSwitch::_paper_sglb_weight_local_queue << "/"
              << FatTreeSwitch::_paper_sglb_weight_local_util << "/"
              << FatTreeSwitch::_paper_sglb_weight_remote_queue << "/"
@@ -3199,24 +3523,57 @@ int main(int argc, char **argv) {
              << FatTreeSwitch::_paper_sglb_weight_remote_busy
              << ", selector "
              << (FatTreeSwitch::_paper_sglb_selection_mode ==
-                     FatTreeSwitch::PAPER_SGLB_TOPK ? "topk" : "best-level")
+                     FatTreeSwitch::PAPER_SGLB_TOPK ?
+                    "strict_topk" : "best-level")
              << ", remote " << FatTreeSwitch::paper_sglb_remote_mode_name()
              << ", ablation " << FatTreeSwitch::paper_sglb_ablation_name()
-             << ", source-leaf-only, 4 AR levels, top-K "
+             << ", source-leaf-only, granularity "
+             << (FatTreeSwitch::_ar_sticky == FatTreeSwitch::PER_FLOWLET ?
+                    "flowlet" : "packet")
+             << ", flowlet_gap_us " << timeAsUs(FatTreeSwitch::_sticky_delta)
+             << ", 4 AR levels, top-K "
              << FatTreeSwitch::_paper_sglb_k << ", local "
              << timeAsUs(FatTreeSwitch::_paper_sglb_sample_interval)
              << "us, GCN "
              << timeAsUs(FatTreeSwitch::_paper_sglb_gcn_interval)
              << "us, GCN packet 256B high-priority" << endl;
+        cout << "GlbFeedbackConfig gcn_min_ps=" << FatTreeSwitch::_paper_sglb_gcn_interval
+             << " remote_lease_ps=" << FatTreeSwitch::_paper_sglb_remote_lease
+             << " lease_clock=generated_at local_sample_ps=" << FatTreeSwitch::_paper_sglb_sample_interval
+             << " util_window_ps=30000000" << endl;
+    }
+    if (roce_lb_mode == RoceSrc::LB_CONGA) {
+        cout << "CongaConfig flowlet_us="
+             << timeAsUs(FatTreeSwitch::_conga_config.flowlet_timeout_ps)
+             << " dre_us="
+             << timeAsUs(FatTreeSwitch::_conga_config.dre_period_ps)
+             << " alpha=" << FatTreeSwitch::_conga_config.alpha
+             << " aging_us="
+             << timeAsUs(FatTreeSwitch::_conga_config.feedback_age_ps)
+             << " q_bits="
+             << FatTreeSwitch::_conga_config.quantization_bits << endl;
     }
 
     RoceSrc::setLoadBalancing(roce_lb_mode);
+    const bool packet_spraying_receiver =
+        roce_rx_mode == RoceSrc::RX_SP_RETX_QUEUE &&
+        (roce_lb_mode == RoceSrc::LB_MPRDMA ||
+         roce_lb_mode == RoceSrc::LB_REPS ||
+         roce_lb_mode == RoceSrc::LB_MRC ||
+         roce_lb_mode == RoceSrc::LB_STOR ||
+         roce_lb_mode == RoceSrc::LB_NETAWARE ||
+         roce_lb_mode == RoceSrc::LB_NMRC ||
+         roce_lb_mode == RoceSrc::LB_RR ||
+         roce_lb_mode == RoceSrc::LB_OPS ||
+         (FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB &&
+          ar_granularity == FatTreeSwitch::PER_PACKET));
+    RoceSrc::setPacketSprayingReceiver(packet_spraying_receiver);
     RoceSrc::setPathEntropySize(path_entropy_size);
     RoceSrc::setSackBitmapBits(roce_sack_bitmap_bits);
     RoceSrc::setReceiveMode(roce_rx_mode);
     RoceSrc::setTransportSemantics(roce_transport_semantics);
     if (roce_transport_semantics ==
-            RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED) {
+            RoceSrc::TRANSPORT_SACK) {
         RoceSrc::setTrimRecoveryMode(RoceSrc::TRIM_RECOVERY_EXACT_PSN);
     }
     RoceSrc::setOooTolerance(timeFromUs(roce_ooo_us));
@@ -3227,18 +3584,20 @@ int main(int argc, char **argv) {
     RoceSrc::setRepsBufferSize(reps_buffer);
     // REPS Section 3.1: explore random entropies during the first BDP worth
     // of packets of a new or idle connection.
-    RoceSrc::setRepsWarmupPkts(estimated_bdp_pkts);
-    cout << "REPS warmup exploration " << estimated_bdp_pkts
-         << " packets (1BDP)" << endl;
+    const uint32_t reps_explore_pkts = estimated_bdp_bytes / (packet_size + RocePacket::ACKSIZE);
+    RoceSrc::setRepsWarmupPkts(reps_explore_pkts);
+    RoceSrc::setRepsTrimmingEnabled(qt == COMPOSITE || qt == COMPOSITE_ECN ||
+        qt == COMPOSITE_ECN_LB || (qt == SHARED_BUFFER_ECN && shared_trim_threshold_bytes > 0));
+    cout << "REPS post-freeze exploration " << reps_explore_pkts
+         << " packets (BDP/wire-MTU)" << endl;
     RoceSrc::setConweaveRttThreshold(timeFromUs(conweave_rtt_us));
     RoceSrc::setConweaveMinRerouteGap(timeFromUs(conweave_min_reroute_us));
     RoceSrc::setNdpInitialWindow(ndp_cwnd);
     cout << "FinalCcMrcConfig dctcp_variant_inflate="
          << (roce_transport_semantics ==
-                 RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED ?
+                 RoceSrc::TRANSPORT_SACK ?
              "disabled" :
-             (roce_cc_mode == RoceSrc::CC_DCTCP_VARIANT_NODUP_OLD ?
-                 "natural_nodup_old" : "natural")) << " "
+             "natural") << " "
          << "mrc_ecn_trim_penalty=mode_uniform "
          << "roce_trim_recovery=" << RoceSrc::trimRecoveryModeName()
          << endl;
@@ -3246,22 +3605,25 @@ int main(int argc, char **argv) {
          << RoceSrc::transportSemanticsName()
          << " awnd="
          << (roce_transport_semantics ==
-                 RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED ?
-             "cwnd_minus_inflight" : "legacy")
+                 RoceSrc::TRANSPORT_SACK ?
+             "cwnd_minus_inflight" : "gbn")
          << " exact_trim_attempt_id="
          << (roce_transport_semantics ==
-                 RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED ? "on" : "off")
+                 RoceSrc::TRANSPORT_SACK ? "on" : "off")
          << " recovery_reserve_bytes="
          << (roce_transport_semantics ==
-                 RoceSrc::TRANSPORT_MRC_EXACT_BOUNDED ? packet_size : 0)
+                 RoceSrc::TRANSPORT_SACK ? packet_size : 0)
          << endl;
+    cout << "RoCE receive mode " << RoceSrc::receiveModeName() << endl;
     RoceSrc::setCongestionControl(roce_cc_mode);
     if (roce_cc_mode == RoceSrc::CC_DCQCN)
         RoceSrc::printDcqcnConfiguration(cout);
+    if (roce_cc_mode == RoceSrc::CC_NSCC)
+        RoceSrc::printNsccConfiguration(cout);
     if (!cc_iw_pkts) {
         if (roce_cc_mode == RoceSrc::CC_DCQCN ||
             roce_cc_mode == RoceSrc::CC_DCTCP_VARIANT ||
-            roce_cc_mode == RoceSrc::CC_DCTCP_VARIANT_NODUP_OLD) {
+            roce_cc_mode == RoceSrc::CC_NSCC) {
             cc_iw_pkts = estimated_bdp_pkts;
             if (!cc_iw_pkts)
                 cc_iw_pkts = 1;
@@ -3395,6 +3757,46 @@ int main(int argc, char **argv) {
              << " paths=" << top->radix_up(TOR_TIER)
              << endl;
     }
+    if (qt == SHARED_BUFFER_ECN) {
+        const auto print_shared_config = [&](const char* tier,
+                                             FatTreeSwitch* sw) {
+            if (!sw) return;
+            const uint64_t xoff = sw->shared_empty_xoff_bytes();
+            const uint64_t gap = sw->shared_xon_gap_bytes();
+            cout << "SharedBufferConfigDiag tier=" << tier
+                 << " total_bytes=" << FatTreeSwitch::_shared_buffer_bytes
+                 << " ingress_ports=" << sw->shared_ingress_port_count()
+                 << " egress_ports=" << sw->shared_egress_port_count()
+                 << " guarantee_cell_bytes=1048"
+                 << " reserved_bytes=" << sw->shared_reserved_bytes()
+                 << " headroom_per_port_bytes="
+                 << FatTreeSwitch::_shared_headroom_bytes
+                 << " aggregate_headroom_bytes="
+                 << sw->shared_aggregate_headroom_bytes()
+                 << " ingress_pool_bytes="
+                 << sw->shared_ingress_pool_limit_bytes()
+                 << " egress_pool_bytes="
+                 << sw->shared_egress_pool_limit_bytes()
+                 << " ingress_alpha=" << shared_ingress_alpha
+                 << " egress_alpha=" << shared_egress_alpha
+                 << " trim_threshold_bytes=" << shared_trim_threshold_bytes
+                 << " empty_xoff_bytes=" << xoff
+                 << " xon_gap_bytes=" << gap
+                 << " empty_xon_bytes=" << (xoff > gap ? xoff - gap : 0)
+                 << " ecn_kmin_bytes=" << lossless_ecn_kmin_bytes
+                 << " ecn_kmax_bytes=" << lossless_ecn_kmax_bytes
+                 << " ecn_pmax=" << lossless_ecn_pmax << endl;
+        };
+        if (!top->switches_lp.empty())
+            print_shared_config("leaf", static_cast<FatTreeSwitch*>(
+                top->switches_lp[0]));
+        if (!top->switches_up.empty())
+            print_shared_config("spine", static_cast<FatTreeSwitch*>(
+                top->switches_up[0]));
+        if (!top->switches_c.empty())
+            print_shared_config("core", static_cast<FatTreeSwitch*>(
+                top->switches_c[0]));
+    }
 #endif
 
 #ifdef OV_FAT_TREE
@@ -3431,7 +3833,7 @@ int main(int argc, char **argv) {
             sglb_bg_links_per_direction,
             sglb_bg_rate_gbps, sglb_bg_packet_size,
             timeFromUs(sglb_bg_on_us), timeFromUs(sglb_bg_off_us));
-        cout << "SGLB background installed " << added << " fixed-link sources" << endl;
+        cout << "GLB background installed " << added << " fixed-link sources" << endl;
     }
     if (path_hotspot_spines) {
         if (top->get_tiers() != 2) {
@@ -3468,6 +3870,19 @@ int main(int argc, char **argv) {
         cout << "Queue CV sampler enabled every " << queue_cv_sample_us << "us" << endl;
     }
 
+    if(ExperimentDownlink::instance().enabled) {
+        const auto& d=ExperimentDownlink::instance();
+        if(top->get_tiers()!=2 || d.matched!=1) {
+            cerr<<"experimental physical member was not uniquely found in a two-tier topology"<<endl;return 1;
+        }
+        BaseQueue* down=top->queues_nup_nlp[d.spine][d.leaf][d.member];
+        BaseQueue* up=top->queues_nlp_nup[d.leaf][d.spine][d.member];
+        // Read the actual queue constructor's service formula; no packet is injected.
+        cout<<"ExperimentDownlink spine="<<d.spine<<" leaf="<<d.leaf<<" member="<<d.member
+            <<" matched="<<d.matched<<" down_bps="<<down->bitrate()<<" up_bps="<<up->bitrate()
+            <<" wire_bytes=4160 drain_ps="<<uint64_t(4160)*(8000000000000ULL/down->bitrate())
+            <<" queue="<<FabricAudit::label(down->nodename())<<endl;
+    }
     uint32_t topology_path_combo = top->radix_up(TOR_TIER);
     if (top->get_tiers() == 3) {
         topology_path_combo *= top->radix_up(AGG_TIER);
@@ -3489,6 +3904,24 @@ int main(int argc, char **argv) {
         }
     }
     RoceSrc::setDiagPhysicalPathSpace(topology_path_combo);
+    if(MrcGlbExperiment::instance().enabled()) {
+        for(uint32_t nic=0;nic<no_of_nodes;++nic)
+            cout<<"ConflictNic nic="<<nic<<" leaf="<<top->HOST_POD_SWITCH(nic)
+                <<" local="<<nic%top->radix_down(TOR_TIER)<<endl;
+        for(size_t leaf=0;leaf<top->switches_lp.size();++leaf) {
+            auto* sw=dynamic_cast<FatTreeSwitch*>(top->switches_lp[leaf]);
+            cout<<"ConflictSwitch leaf="<<leaf<<" hash_salt="<<sw->experimentHashSalt()<<endl;
+            sw->prepareConflictFib(cout);
+            for(size_t spine=0;spine<top->queues_nlp_nup[leaf].size();++spine)
+                for(size_t member=0;member<top->queues_nlp_nup[leaf][spine].size();++member) {
+                    BaseQueue* up=top->queues_nlp_nup[leaf][spine][member];
+                    BaseQueue* down=top->queues_nup_nlp[spine][leaf][member];
+                    cout<<"ConflictLink leaf="<<leaf<<" spine="<<spine<<" member="<<member
+                        <<" topology_slot="<<spine*top->bundlesize(AGG_TIER)+member
+                        <<" bitrate="<<up->bitrate()<<" up="<<FabricAudit::label(up->nodename())<<" down="<<FabricAudit::label(down->nodename())<<endl;
+                }
+        }
+    }
     RoceSrc::resetPathSelectionDiag();
     RoceSrc::resetStorProfileDiag();
     RoceSrc::resetCongaSharedState();
@@ -3498,9 +3931,8 @@ int main(int argc, char **argv) {
     RoceSrc::setCongaUplinks(top->radix_up(TOR_TIER));
 
     uint32_t path_space = path_entropy_size ? path_entropy_size : 1;
-    if ((roce_lb_mode == RoceSrc::LB_MRC ||
-         roce_lb_mode == RoceSrc::LB_NMRC) && path_space != 64) {
-        cerr << (roce_lb_mode == RoceSrc::LB_NMRC ? "N-MRC" : "MRC")
+    if (roce_lb_mode == RoceSrc::LB_NMRC && path_space != 64) {
+        cerr << "N-MRC"
              << " requires exactly 64 physical paths; topology provides "
              << path_space << endl;
         exit(1);
@@ -3689,41 +4121,46 @@ int main(int argc, char **argv) {
         }
     }
     if (roce_lb_mode == RoceSrc::LB_MRC) {
-        mrc_logical_evs = 64;
-        mrc_active_paths = 64;
+        const MrcEncodedLayout mrc_layout =
+            mrc_encoded_layout(path_space, RoceSrc::MRC_EV_COUNT);
+        mrc_logical_evs = mrc_layout.active_evs;
+        mrc_active_paths = mrc_layout.active_evs;
         mrc_backup_paths = 0;
         mrc_min_active_paths = 1;
-        uint32_t encoded_universe = 64;
-        while (((uint64_t)1 << mrc_path_bits) < encoded_universe &&
-               mrc_path_bits < 31)
-            mrc_path_bits++;
+        mrc_path_bits = mrc_layout.path_bits;
+        uint32_t mrc_unique_physical_paths =
+            min(path_space, mrc_layout.active_evs);
+        double mrc_alias_ratio = mrc_layout.alias_ratio;
         cout << "MRC: paths " << path_space
              << ", mrc_ev_model encoded"
+             << ", profile_capacity " << mrc_layout.profile_capacity
              << ", physical_path_space " << path_space
              << ", effective_physical_paths " << path_space
              << ", logical_evs " << mrc_logical_evs
              << ", active_evs " << mrc_active_paths
              << ", backup_evs " << mrc_backup_paths
              << ", path_bits " << mrc_path_bits
-             << ", unique_active_physical_paths " << mrc_active_paths
+             << ", unique_active_physical_paths " << mrc_unique_physical_paths
              << ", min_active_paths " << mrc_min_active_paths
              << ", congestion_reaction skip_once"
              << ", failure_recovery disabled"
              << ", source_pathid_mode true"
-             << ", ev_path_mapping encoded_identity"
-             << ", alias_ratio 1"
-             << ", mrc_alias_ratio 1"
-             << ", duplicate_physical_aliases false"
+             << ", ev_path_mapping encoded_alias"
+             << ", alias_ratio " << mrc_alias_ratio
+             << ", mrc_alias_ratio " << mrc_alias_ratio
+             << ", duplicate_physical_aliases "
+             << (mrc_layout.alias_ratio > 1.0 ? "true" : "false")
              << ", composite_ecn_kmax_fraction " << ecn_thresh << endl;
         cout << "MrcEvModelDiag "
              << "mrc_ev_model=encoded"
+             << " mrc_profile_capacity=" << mrc_layout.profile_capacity
              << " mrc_active_evs=" << mrc_active_paths
              << " mrc_backup_evs=" << mrc_backup_paths
              << " mrc_logical_evs=" << mrc_logical_evs
              << " mrc_effective_physical_paths=" << path_space
              << " mrc_path_bits=" << mrc_path_bits
-             << " mrc_alias_ratio=1"
-             << " mrc_ev_path_mapping=encoded_identity"
+             << " mrc_alias_ratio=" << mrc_alias_ratio
+             << " mrc_ev_path_mapping=encoded_alias"
              << endl;
         cout << "MrcPolicyDiag policy=skip_once"
              << " all_skip_resolution=ordinary_rotation" << endl;
@@ -3870,6 +4307,7 @@ int main(int argc, char **argv) {
 
     map <flowid_t, TriggerTarget*> flowmap;
     size_t explicit_ecmp_background_flows = 0;
+    size_t explicit_dcqcn_override_flows = 0;
 
     for (size_t c = 0; c < all_conns->size(); c++){
         connection* crt = all_conns->at(c);
@@ -3883,6 +4321,17 @@ int main(int argc, char **argv) {
 
         linkspeed_bps src_rate = crt->rate_mbps ? speedFromMbps((uint64_t)crt->rate_mbps) : linkspeed;
         roceSrc = new RoceSrc(NULL, NULL, eventlist, src_rate);
+        // Local NS3 uses propagation round trip plus one-way data
+        // serialization as pairRtt. Keep this distinct from measured RTT.
+        uint32_t pair_hops = top->HOST_POD_SWITCH(src) == top->HOST_POD_SWITCH(dest) ? 2 :
+            (tiers == 2 || top->HOST_POD(src) == top->HOST_POD(dest) ? 4 : 6);
+        const double pair_rtt_us = 2.0 *
+            (pair_hops * timeAsUs(hop_latency) +
+             (pair_hops - 1) * timeAsUs(switch_latency)) +
+            pair_hops * (packet_size + RocePacket::ACKSIZE) * 8.0 * 1e6 / linkspeed;
+        roceSrc->setMprdmaBaseRtt(timeFromUs(pair_rtt_us));
+        if (roce_lb_mode == RoceSrc::LB_MRC)
+            roceSrc->setMrcNetworkRtt(timeFromUs(estimated_rtt_us));
         if (log_traffic)
             roceSrc->set_traffic_logger(&traffic_logger);
         roceRtxScanner.registerRoce(*roceSrc);
@@ -3906,6 +4355,18 @@ int main(int argc, char **argv) {
             explicit_ecmp_background_flows++;
         } else if (mixed_lb_traffic) {
             roceSrc->set_flow_ecmp_override(c % 10 == 0);
+        }
+        if(crt->ecmp_entropy!=UINT32_MAX) {
+            if(!MrcGlbExperiment::instance().enabled() || !crt->ecmp_override) {
+                cerr<<"ecmp_entropy requires explicit conflict experiment ECMP flow"<<endl;return 1;
+            }
+            roceSrc->setPath(crt->ecmp_entropy);
+            cout<<"ConflictEntropy flowid="<<roceSrc->flow_id()<<" src="<<src<<" dst="<<dest
+                <<" input_entropy="<<crt->ecmp_entropy<<" source_pathid="<<crt->ecmp_entropy%path_space<<endl;
+        }
+        if (crt->dcqcn_override) {
+            roceSrc->set_flow_cc_override(RoceSrc::CC_DCQCN);
+            explicit_dcqcn_override_flows++;
         }
 
         if (crt->trigger) {
@@ -4008,9 +4469,13 @@ int main(int argc, char **argv) {
         cout << "ExplicitLbDiag ecmp_background_flows="
              << explicit_ecmp_background_flows << endl;
     }
+    if (explicit_dcqcn_override_flows) {
+        cout << "ExplicitCcDiag dcqcn_override_flows="
+             << explicit_dcqcn_override_flows << endl;
+    }
 
     for (size_t ix = 0; ix < no_of_nodes; ix++) {
-        delete path_refcounts[ix];
+        delete[] path_refcounts[ix];
     }
 
     Logged::dump_idmap();
@@ -4025,8 +4490,111 @@ int main(int argc, char **argv) {
     
     // GO!
     cout << "Starting simulation" << endl;
-    while (eventlist.doNextEvent()) {
+    for(auto* source:roce_srcs)source->dumpConflictAudit(cout,eventlist.now());
+    uint64_t processed_events = 0;
+    const double completion_check_us = progress_interval_us > 0.0 ?
+        progress_interval_us : 100.0;
+    simtime_picosec next_completion_check =
+        timeFromUs(completion_check_us);
+    size_t completed_foreground = 0;
+    size_t total_foreground = 0;
+    for (size_t ix = 0; ix < roce_srcs.size(); ix++) {
+        if (!roce_srcs[ix]->background_traffic())
+            total_foreground++;
     }
+    bool stopped_on_completion = false;
+    const auto update_foreground_progress = [&]() {
+        completed_foreground = 0;
+        for (size_t ix = 0; ix < roce_srcs.size(); ix++) {
+            if (!roce_srcs[ix]->background_traffic() && roce_srcs[ix]->done())
+                completed_foreground++;
+        }
+    };
+    const auto print_progress = [&](const char* reason) {
+        cout << "ProgressDiag sim_time_us=" << timeAsUs(eventlist.now())
+             << " processed_events=" << processed_events
+             << " completed_foreground=" << completed_foreground
+             << " total_foreground=" << total_foreground
+             << " reason=" << reason << endl;
+    };
+    while (eventlist.doNextEvent()) {
+        processed_events++;
+        if ((stop_when_flows_complete || stop_when_all_flows_complete || progress_interval_us > 0.0) &&
+            eventlist.now() >= next_completion_check) {
+            update_foreground_progress();
+            if (progress_interval_us > 0.0)
+                print_progress("periodic");
+            if (stop_when_flows_complete &&
+                completed_foreground == total_foreground) {
+                stopped_on_completion = true;
+                break;
+            }
+            if(stop_when_all_flows_complete) {
+                size_t all_done=0;for(auto* source:roce_srcs)all_done+=source->done();
+                if(all_done==roce_srcs.size()) {stopped_on_completion=true;break;}
+            }
+            next_completion_check = eventlist.now() +
+                timeFromUs(completion_check_us);
+        }
+    }
+
+    if(MrcGlbExperiment::instance().enabled()) {
+        size_t all_done=0;for(auto* source:roce_srcs)all_done+=source->done();
+        cout<<"ConflictCompletion time_ps="<<eventlist.now()<<" all_done="<<all_done<<" all_submitted="<<roce_srcs.size()<<endl;
+    }
+    for(auto* source:roce_srcs)source->dumpConflictAudit(cout,eventlist.now());
+
+    A2aQaAudit::dump();
+    if (stop_when_flows_complete || progress_interval_us > 0.0) {
+        update_foreground_progress();
+        print_progress(stopped_on_completion ? "foreground_complete" :
+                       "eventlist_end");
+    }
+
+    uint64_t flow_state_unstarted = 0, flow_state_ready = 0;
+    uint64_t flow_state_paused = 0, flow_state_send_pending = 0;
+    uint64_t flow_state_retx_pending = 0, flow_state_no_inflight = 0;
+    uint64_t flow_state_cwnd_blocked = 0, flow_state_all_sent = 0;
+    uint32_t flow_state_samples = 0;
+    for (size_t ix = 0; ix < roce_srcs.size(); ix++) {
+        if (roce_srcs[ix]->background_traffic() || roce_srcs[ix]->done())
+            continue;
+        const RoceSrc::FlowStateDiag state = roce_srcs[ix]->flowStateForDiag();
+        if (!state.started) {
+            flow_state_unstarted++;
+            continue;
+        }
+        if (state.paused) flow_state_paused++;
+        else flow_state_ready++;
+        if (state.send_pending) flow_state_send_pending++;
+        if (state.retransmit_pending) flow_state_retx_pending++;
+        if (state.highest_sent <= state.last_acked) flow_state_no_inflight++;
+        if (state.highest_sent >= state.flow_size) flow_state_all_sent++;
+        const double inflight_pkts = state.highest_sent > state.last_acked ?
+            double(state.highest_sent - state.last_acked) / pktsize : 0.0;
+        if (inflight_pkts >= state.cwnd_pkts) flow_state_cwnd_blocked++;
+        if (flow_state_samples < 5) {
+            cout << "FlowStateSample flowid=" << roce_srcs[ix]->flow_id()
+                 << " paused=" << state.paused
+                 << " send_pending=" << state.send_pending
+                 << " retx_pending=" << state.retransmit_pending
+                 << " highest_sent=" << state.highest_sent
+                 << " last_acked=" << state.last_acked
+                 << " flow_size=" << state.flow_size
+                 << " cwnd_pkts=" << state.cwnd_pkts
+                 << " rtx_timeout_us=" << timeAsUs(state.rtx_timeout)
+                 << endl;
+            flow_state_samples++;
+        }
+    }
+    cout << "FlowStateDiag unstarted=" << flow_state_unstarted
+         << " ready=" << flow_state_ready
+         << " paused=" << flow_state_paused
+         << " send_pending=" << flow_state_send_pending
+         << " retx_pending=" << flow_state_retx_pending
+         << " no_inflight=" << flow_state_no_inflight
+         << " cwnd_blocked=" << flow_state_cwnd_blocked
+         << " all_sent=" << flow_state_all_sent << endl;
 
     cout << "Done" << endl;
     int new_pkts = 0, rtx_pkts = 0;
@@ -4035,6 +4603,8 @@ int main(int argc, char **argv) {
     uint64_t loss_nacks = 0;
     uint64_t ecn_echo_acks = 0, feedback_acks = 0, feedback_nacks = 0;
     uint64_t duplicate_acks = 0, duplicate_inflate_suppressed = 0;
+    uint64_t ooo_received_packets = 0, ooo_duplicate_packets = 0;
+    uint64_t ooo_bitmap_overflows = 0;
     uint64_t bounded_inflight_final = 0, bounded_unique_acks = 0;
     uint64_t bounded_recovery_inflight_final_bytes = 0;
     uint32_t bounded_recovery_inflight_max_bytes = 0;
@@ -4140,6 +4710,9 @@ int main(int argc, char **argv) {
         duplicate_acks += roce_srcs[ix]->_duplicate_acks_received;
         duplicate_inflate_suppressed +=
             roce_srcs[ix]->_duplicate_ack_inflate_suppressed;
+        ooo_received_packets += roce_srcs[ix]->_sink->oooReceivedPackets();
+        ooo_duplicate_packets += roce_srcs[ix]->_sink->oooDuplicatePackets();
+        ooo_bitmap_overflows += roce_srcs[ix]->_sink->oooBitmapOverflows();
         bounded_inflight_final += roce_srcs[ix]->_bounded_inflight_pkts;
         bounded_unique_acks += roce_srcs[ix]->_bounded_unique_acks;
         bounded_recovery_inflight_final_bytes +=
@@ -4343,6 +4916,9 @@ int main(int argc, char **argv) {
          << " ecn_echo_acks=" << ecn_echo_acks
          << " duplicate_acks=" << duplicate_acks
          << " duplicate_inflate_suppressed=" << duplicate_inflate_suppressed
+         << " ooo_received_packets=" << ooo_received_packets
+         << " ooo_duplicate_packets=" << ooo_duplicate_packets
+         << " ooo_bitmap_overflows=" << ooo_bitmap_overflows
          << " feedback_acks=" << feedback_acks
          << " feedback_nacks=" << feedback_nacks
          << " feedback_messages_total=" << feedback_acks + feedback_nacks
@@ -4495,6 +5071,9 @@ int main(int argc, char **argv) {
     cout << "QueueDiag "
          << "lossless_overflows=" << queue_diag.lossless_overflows
          << " lossless_ecn_marks=" << queue_diag.lossless_ecn_marks
+         << " first_lossless_ecn_ps="
+         << (LosslessOutputQueue::_first_ecn_mark_ps == UINT64_MAX ? 0 :
+             LosslessOutputQueue::_first_ecn_mark_ps)
          << " lossy_drops=" << queue_diag.lossy_drops
          << " lossy_ecn_marks=" << queue_diag.lossy_ecn_marks
          << " composite_trims=" << queue_diag.composite_trims
@@ -4507,8 +5086,19 @@ int main(int argc, char **argv) {
          << " overflows=" << FatTreeSwitch::_shared_buffer_overflows_total
          << " ingress_alpha=" << FatTreeSwitch::_shared_ingress_alpha
          << " egress_alpha=" << FatTreeSwitch::_shared_egress_alpha
+         << " trim_threshold_bytes="
+         << FatTreeSwitch::_shared_trim_threshold_bytes
+         << " ecn_kmin_bytes=" << FatTreeSwitch::_lossless_ecn_kmin_bytes
+         << " ecn_kmax_bytes=" << FatTreeSwitch::_lossless_ecn_kmax_bytes
+         << " ecn_pmax=" << FatTreeSwitch::_lossless_ecn_pmax
          << " pfc_pause=" << LosslessInputQueue::_pause_events
+         << " first_pfc_pause_ps="
+         << (LosslessInputQueue::_first_pause_ps == UINT64_MAX ? 0 :
+             LosslessInputQueue::_first_pause_ps)
          << " pfc_resume=" << LosslessInputQueue::_resume_events
+         << " pfc_active=" << LosslessOutputQueue::_active_paused_classes
+         << " pfc_peak_active=" << LosslessOutputQueue::_peak_paused_classes
+         << " pfc_paused_time_ps=" << LosslessInputQueue::_paused_time_ps
          << " ingress_peak_bytes=" << LosslessInputQueue::_peak_queue_bytes
          << " min_pause_threshold_bytes="
          << (LosslessInputQueue::_minimum_dynamic_threshold == UINT64_MAX ? 0 :
@@ -4754,7 +5344,7 @@ int main(int argc, char **argv) {
     }
     double sglb_route_calls =
         (double)FatTreeSwitch::_sglb_diag_route_calls;
-    cout << "SglbRouteDiag "
+    cout << "GlbRouteDiag "
          << "route_calls=" << FatTreeSwitch::_sglb_diag_route_calls
          << " avg_available_choices="
          << (sglb_route_calls ?
@@ -4800,7 +5390,7 @@ int main(int argc, char **argv) {
          << endl;
     const double paper_calls =
         static_cast<double>(FatTreeSwitch::_paper_sglb_diag_route_calls);
-    cout << "SglbEcnFilterSummary mode="
+    cout << "GlbEcnFilterSummary mode="
          << (FatTreeSwitch::_sglb_ecn_mode == FatTreeSwitch::SGLB_ECN_NEUTRAL ?
              "neutral" :
              FatTreeSwitch::_sglb_ecn_mode == FatTreeSwitch::SGLB_ECN_CLEAR ?
@@ -4811,7 +5401,7 @@ int main(int argc, char **argv) {
          << " cleared=" << FatTreeSwitch::_sglb_ecn_cleared
          << " missing_metadata=" << FatTreeSwitch::_sglb_ecn_missing_metadata
          << endl;
-    cout << "PaperSglbDiag "
+    cout << "PaperGlbDiag "
          << "route_calls=" << FatTreeSwitch::_paper_sglb_diag_route_calls
          << " avg_candidates=" << (paper_calls ?
              FatTreeSwitch::_paper_sglb_diag_candidate_sum / paper_calls : 0.0)
@@ -4826,6 +5416,10 @@ int main(int argc, char **argv) {
          << FatTreeSwitch::_paper_sglb_diag_gcn_profile_updates
          << " gcn_stale=" << FatTreeSwitch::_paper_sglb_diag_gcn_stale
          << endl;
+    if (roce_cc_mode == RoceSrc::CC_NSCC)
+        RoceSrc::printNsccDiag(cout);
+    FabricAudit::instance().dump(cout,eventlist.now());
+    GlbAudit::instance().dump(cout,eventlist.now());
 
     /*list <const Route*>::iterator rt_i;
       int counts[10]; int hop;

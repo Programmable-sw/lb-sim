@@ -15,10 +15,17 @@ public:
     enum Admission { ADMIT, DROP_EGRESS, DROP_INGRESS };
 
     BroadcomMmu(uint64_t buffer_bytes, uint32_t mtu, double ingress_alpha,
-                 double egress_alpha, uint64_t headroom_bytes)
+                 double egress_alpha, uint64_t headroom_bytes,
+                 uint32_t wire_mtu = 0, uint64_t xon_gap_bytes = 0)
         : _buffer_bytes(buffer_bytes), _mtu(mtu),
           _ingress_alpha(ingress_alpha), _egress_alpha(egress_alpha),
-          _headroom_limit(headroom_bytes), _total_ingress(0) {
+          _headroom_limit(headroom_bytes),
+          _wire_mtu(wire_mtu ? wire_mtu : mtu),
+          _xon_gap_bytes(xon_gap_bytes ? xon_gap_bytes :
+                          8ULL * (wire_mtu ? wire_mtu : mtu)),
+          _physical_ingress_ports(0), _physical_egress_ports(0),
+          _reserved_bytes(0), _aggregate_headroom_bytes(0),
+          _total_ingress(0) {
         for (unsigned i = 0; i < 4; ++i)
             _ingress_sp[i] = _egress_sp[i] = 0;
         recomputeLimits();
@@ -30,6 +37,13 @@ public:
     }
     void registerEgressPort(uint32_t port) {
         _egress_ports.insert(port);
+        recomputeLimits();
+    }
+    void configurePhysicalPorts(uint32_t ingress, uint32_t egress) {
+        assert(ingress >= _ingress_ports.size());
+        assert(egress >= _egress_ports.size());
+        _physical_ingress_ports = ingress;
+        _physical_egress_ports = egress;
         recomputeLimits();
     }
 
@@ -63,21 +77,26 @@ public:
     bool shouldResume(uint32_t port, uint32_t pg) const {
         if (get(_ingress_headroom, key(port, pg)) != 0) return false;
         const uint64_t used = get(_ingress_pg, key(port, pg));
-        const uint64_t sp = _ingress_sp[ingressSp(pg)];
-        const uint64_t remaining = _ingress_sp_limit > sp + 16 ?
-            _ingress_sp_limit - sp - 16 : 0;
-        const int64_t shared = int64_t(used) - int64_t(2ULL * _mtu);
-        return double(shared) < _ingress_alpha * double(remaining);
+        const uint64_t xoff = pauseThresholdBytes(pg);
+        const uint64_t hysteresis = _xon_gap_bytes;
+        const uint64_t xon = xoff > hysteresis ? xoff - hysteresis : 0;
+        return used <= std::max<uint64_t>(2ULL * _mtu, xon);
+    }
+
+    static double wredMarkProbability(uint64_t used, uint64_t kmin,
+                                      uint64_t kmax, double pmax) {
+        if (used <= kmin) return 0.0;
+        if (used > kmax) return 1.0;
+        if (kmax <= kmin) return 1.0;
+        pmax = std::max(0.0, std::min(1.0, pmax));
+        return pmax * double(used - kmin) / double(kmax - kmin);
     }
 
     bool shouldMarkEcn(uint32_t port, uint32_t queue, uint64_t kmin,
-                       uint64_t kmax, double sample01) const {
+                       uint64_t kmax, double pmax, double sample01) const {
         if (queue == 0) return false;
         const uint64_t used = egressQueueSharedBytes(port, queue);
-        if (used > kmax) return true;
-        if (used <= kmin || kmin == kmax) return false;
-        const double probability = double(used - kmin) / double(kmax - kmin);
-        return sample01 < probability;
+        return sample01 < wredMarkProbability(used, kmin, kmax, pmax);
     }
 
     uint64_t totalIngressBytes() const { return _total_ingress; }
@@ -101,6 +120,22 @@ public:
     uint64_t egressQueueSharedBytes(uint32_t p, uint32_t q) const {
         return get(_egress_shared, key(p, q));
     }
+    uint32_t ingressPortCount() const {
+        return _physical_ingress_ports ? _physical_ingress_ports :
+            _ingress_ports.size();
+    }
+    uint32_t egressPortCount() const {
+        return _physical_egress_ports ? _physical_egress_ports :
+            _egress_ports.size();
+    }
+    uint64_t reservedBytes() const { return _reserved_bytes; }
+    uint64_t aggregateHeadroomBytes() const {
+        return _aggregate_headroom_bytes;
+    }
+    uint64_t ingressPoolLimitBytes() const { return _ingress_sp_limit; }
+    uint64_t egressPoolLimitBytes() const { return _egress_sp_limit; }
+    uint64_t wireMtuBytes() const { return _wire_mtu; }
+    uint64_t xonGapBytes() const { return _xon_gap_bytes; }
 
 private:
     static uint64_t key(uint32_t port, uint32_t pg) {
@@ -115,9 +150,12 @@ private:
     static uint32_t egressSp(uint32_t q) { return q == 0 ? 0 : 1; }
 
     void recomputeLimits() {
-        const uint64_t ports = std::max(_ingress_ports.size(), _egress_ports.size());
+        const uint64_t ports = std::max<uint32_t>(ingressPortCount(),
+                                                  egressPortCount());
         const uint64_t reserved = ports * std::max<uint64_t>(8ULL * _mtu, _mtu);
         const uint64_t headroom = ports * _headroom_limit;
+        _reserved_bytes = reserved;
+        _aggregate_headroom_bytes = headroom;
         _ingress_sp_limit = _buffer_bytes > reserved + headroom ?
             _buffer_bytes - reserved - headroom : 0;
         _egress_sp_limit = _buffer_bytes > reserved ? _buffer_bytes - reserved : 0;
@@ -210,6 +248,12 @@ private:
     double _ingress_alpha;
     double _egress_alpha;
     uint64_t _headroom_limit;
+    uint32_t _wire_mtu;
+    uint64_t _xon_gap_bytes;
+    uint32_t _physical_ingress_ports;
+    uint32_t _physical_egress_ports;
+    uint64_t _reserved_bytes;
+    uint64_t _aggregate_headroom_bytes;
     uint64_t _ingress_sp_limit;
     uint64_t _egress_sp_limit;
     uint64_t _total_ingress;

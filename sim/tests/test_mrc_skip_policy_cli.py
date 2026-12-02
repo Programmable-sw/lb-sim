@@ -75,6 +75,7 @@ def main():
         expect_success(
             default,
             "MrcEvModelDiag mrc_ev_model=encoded "
+            "mrc_profile_capacity=64 "
             "mrc_active_evs=64 mrc_backup_evs=0")
         expect_success(default, "MrcFailureRecoveryDiag enabled=0")
 
@@ -97,10 +98,13 @@ def main():
         )
         noncanonical = run(
             traffic, noncanonical_topology, temp / "noncanonical.dat", [])
-        if noncanonical.returncode == 0:
-            raise AssertionError("skip-token accepted a non-64-path topology")
-        if "requires exactly 64 physical paths" not in noncanonical.stdout:
-            raise AssertionError(noncanonical.stdout)
+        expect_success(noncanonical, "physical_path_space 32")
+        expect_success(noncanonical, "profile_capacity 64")
+        expect_success(noncanonical, "logical_evs 64")
+        expect_success(noncanonical, "active_evs 64")
+        expect_success(noncanonical, "unique_active_physical_paths 32")
+        expect_success(noncanonical, "mrc_alias_ratio 2")
+        expect_success(noncanonical, "duplicate_physical_aliases true")
 
         for flag, value in REMOVED_FLAGS.items():
             result = run(

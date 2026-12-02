@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Complete 7-min x 3-policy x 2-scenario SGLB A2A matrix."""
+"""Complete 7-min x 3-policy x 2-scenario GLB A2A matrix."""
 
 import argparse
 import json
@@ -79,15 +79,15 @@ def _command(args, traffic, output, connections, choice, scenario, policy,
         choice, sample_scale))
     asymmetric = scenario.startswith("asymmetric_")
     if not asymmetric:
-        command = command[:command.index("-sglb_background")]
+        command = command[:command.index("-glb_background")]
     elif scenario.endswith("_medium"):
-        rate_index = command.index("-sglb_bg_rate_gbps") + 1
+        rate_index = command.index("-glb_bg_rate_gbps") + 1
         command[rate_index] = "300"
-        command[command.index("-sglb_bg_on_us") + 1] = "200"
-        command[command.index("-sglb_bg_off_us") + 1] = "200"
+        command[command.index("-glb_bg_on_us") + 1] = "200"
+        command[command.index("-glb_bg_off_us") + 1] = "200"
     command.extend((
-        "-sglb_candidate_policy", policy,
-        "-sglb_gcn_cadence", cadence))
+        "-glb_candidate_policy", policy,
+        "-glb_gcn_cadence", cadence))
     return tuple(command)
 
 
@@ -132,24 +132,24 @@ def validate_specs(specs):
         expected = {
             "-nodes": "256", "-paths": "64", "-conns": "65280",
             "-end": "25000" if spec.load == "medium" else "100000",
-            "-sglb_min_choices": str(spec.min_choices),
-            "-sglb_candidate_policy": spec.policy,
-            "-sglb_gcn_cadence": spec.cadence,
+            "-glb_min_choices": str(spec.min_choices),
+            "-glb_candidate_policy": spec.policy,
+            "-glb_gcn_cadence": spec.cadence,
         }
         for option, value in expected.items():
             if command[command.index(option) + 1] != value:
                 raise ValueError(f"cell {key}: incorrect {option}")
-        has_background = "-sglb_background" in command
+        has_background = "-glb_background" in command
         if has_background != spec.asymmetric:
             raise ValueError(f"cell {key}: background mismatch")
         if has_background:
             for option, value in {
-                    "-sglb_bg_links_per_direction": "2",
-                    "-sglb_bg_rate_gbps":
+                    "-glb_bg_links_per_direction": "2",
+                    "-glb_bg_rate_gbps":
                         "300" if spec.load == "medium" else "350",
-                    "-sglb_bg_on_us":
+                    "-glb_bg_on_us":
                         "200" if spec.load == "medium" else "400",
-                    "-sglb_bg_off_us":
+                    "-glb_bg_off_us":
                         "200" if spec.load == "medium" else "400"}.items():
                 if command[command.index(option) + 1] != value:
                     raise ValueError(f"cell {key}: incorrect {option}")
@@ -233,7 +233,7 @@ def evaluate_pressure_gate(rows):
 
 def _write_report(path, optima):
     lines = [
-        "# SGLB min × candidate-policy complete matrix", "",
+        "# GLB min × candidate-policy complete matrix", "",
         "Single seed 13; 256-host global A2A; medium=p16/64 MiB per source, "
         "high=p32/256 MiB per source; "
         "64 paths; async GCN. Each policy is tuned independently per load.", "",

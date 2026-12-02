@@ -23,18 +23,18 @@ def run_simulator(command, cwd):
 def require_installed(result, expected, links_per_direction):
     if result.returncode != 0:
         raise AssertionError(result.stdout)
-    message = f"SGLB background installed {expected} fixed-link sources"
+    message = f"GLB background installed {expected} fixed-link sources"
     if message not in result.stdout:
         raise AssertionError(f"missing {message!r}\n{result.stdout}")
     resolved = (
-        f"SGLB background links per direction {links_per_direction}"
+        f"GLB background links per direction {links_per_direction}"
     )
     if resolved not in result.stdout:
         raise AssertionError(f"missing {resolved!r}\n{result.stdout}")
     details = [
         line
         for line in result.stdout.splitlines()
-        if line.startswith("SGLB background ") and " on " in line
+        if line.startswith("GLB background ") and " on " in line
     ]
     labels = [line.split(" on ", 1)[0] for line in details]
     if len(labels) != expected or len(set(labels)) != expected:
@@ -47,8 +47,8 @@ def require_installed(result, expected, links_per_direction):
         raise AssertionError(f"background queues are not unique: {queues!r}")
     if links_per_direction == 1:
         expected_labels = [
-            "SGLB background tor_to_leaf",
-            "SGLB background leaf_to_tor",
+            "GLB background tor_to_leaf",
+            "GLB background leaf_to_tor",
         ]
         if labels != expected_labels:
             raise AssertionError(
@@ -58,7 +58,7 @@ def require_installed(result, expected, links_per_direction):
 
 def main():
     source = MAIN_ROCE.read_text(encoding="utf-8")
-    option = "-sglb_bg_links_per_direction"
+    option = "-glb_bg_links_per_direction"
     if source.count(option) < 2:
         raise AssertionError(f"{option} must be parsed and included in usage")
     helper = source.split("static uint32_t add_sglb_background_links", 1)[1]
@@ -68,8 +68,8 @@ def main():
     if "for (size_t link = 0; link < selected.size(); link++)" in helper:
         raise AssertionError("background link membership must not scan a vector")
     parser = source.split(
-        '} else if (!strcmp(argv[i],"-sglb_bg_links_per_direction")){', 1
-    )[1].split('} else if (!strcmp(argv[i],"-sglb_bg_rate_gbps")){', 1)[0]
+        '} else if (!strcmp(argv[i],"-glb_bg_links_per_direction")){', 1
+    )[1].split('} else if (!strcmp(argv[i],"-glb_bg_rate_gbps")){', 1)[0]
     minus_guard = parser.find("argv[i+1][0] == '-'")
     unsigned_parse = parser.find("strtoul")
     if minus_guard < 0 or unsigned_parse < 0 or minus_guard > unsigned_parse:
@@ -88,7 +88,7 @@ def main():
             "-nodes", "256",
             "-conns", "0",
             "-tiers", "2",
-            "-lb", "sglb",
+            "-lb", "glb",
             "-queue_type", "composite_ecn_lb",
             "-host_queue_type", "prio",
             "-cc", "dctcp_variant",
@@ -99,10 +99,10 @@ def main():
             "-end", "2",
         ]
         command = base_command + [
-            "-sglb_background",
-            "-sglb_bg_rate_gbps", "1",
-            "-sglb_bg_on_us", "1",
-            "-sglb_bg_off_us", "1",
+            "-glb_background",
+            "-glb_bg_rate_gbps", "1",
+            "-glb_bg_on_us", "1",
+            "-glb_bg_off_us", "1",
         ]
 
         require_installed(run_simulator(command, temp), 2, 1)
@@ -131,10 +131,10 @@ def main():
         result = run_simulator(base_command, temp)
         if result.returncode != 0:
             raise AssertionError(result.stdout)
-        if "SGLB background links per direction" in result.stdout:
+        if "GLB background links per direction" in result.stdout:
             raise AssertionError(result.stdout)
 
-    print("SGLB background links-per-direction CLI test passed")
+    print("GLB background links-per-direction CLI test passed")
 
 
 if __name__ == "__main__":

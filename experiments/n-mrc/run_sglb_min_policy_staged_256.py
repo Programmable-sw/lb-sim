@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two-stage single-seed proof for SGLB min choices and candidate policies."""
+"""Two-stage single-seed proof for GLB min choices and candidate policies."""
 
 import argparse
 import concurrent.futures
@@ -50,8 +50,8 @@ def _command(sim, traffic, output, connections, min_choices, scenario, policy):
     command = list(base.build_command(
         sim, traffic, output, connections, SEED, WORKLOAD, min_choices, 1.0))
     if scenario == "symmetric":
-        command = command[:command.index("-sglb_background")]
-    command.extend(("-sglb_candidate_policy", policy))
+        command = command[:command.index("-glb_background")]
+    command.extend(("-glb_candidate_policy", policy))
     return tuple(command)
 
 
@@ -102,21 +102,21 @@ def validate_specs(specs):
         command = list(spec.command)
         expected = {
             "-nodes": "256", "-paths": "64", "-conns": "65280",
-            "-sglb_min_choices": str(spec.min_choices),
-            "-sglb_candidate_policy": spec.policy, "-end": "100000",
+            "-glb_min_choices": str(spec.min_choices),
+            "-glb_candidate_policy": spec.policy, "-end": "100000",
         }
         for option, value in expected.items():
             if command[command.index(option) + 1] != value:
                 raise ValueError(f"cell {key}: incorrect {option}")
-        has_background = "-sglb_background" in command
+        has_background = "-glb_background" in command
         if has_background != (spec.scenario == "asymmetric"):
             raise ValueError(f"cell {key}: background mismatch")
         if has_background:
             for option, value in {
-                    "-sglb_bg_links_per_direction": "2",
-                    "-sglb_bg_rate_gbps": "350",
-                    "-sglb_bg_on_us": "400",
-                    "-sglb_bg_off_us": "400"}.items():
+                    "-glb_bg_links_per_direction": "2",
+                    "-glb_bg_rate_gbps": "350",
+                    "-glb_bg_on_us": "400",
+                    "-glb_bg_off_us": "400"}.items():
                 if command[command.index(option) + 1] != value:
                     raise ValueError(f"cell {key}: incorrect {option}")
     if traffic_hashes and len(traffic_hashes) != 1:

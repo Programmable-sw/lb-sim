@@ -25,7 +25,7 @@ def load_runner():
 
 def normalized_command(spec):
     command = list(spec.command)
-    for option in ("-o", "-sglb_min_choices"):
+    for option in ("-o", "-glb_min_choices"):
         index = command.index(option)
         del command[index:index + 2]
     return tuple(command)

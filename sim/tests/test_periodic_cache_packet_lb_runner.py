@@ -16,14 +16,14 @@ def main():
 
     runner = module.configured_runner()
     assert [scheme.key for scheme in runner.SCHEMES] == [
-        "ecmp_rr", "ops", "reps", "mrc", "netaware", "sglb", "ar"]
+        "ecmp_rr", "ops", "reps", "mrc", "netaware", "glb", "ar"]
     assert len(runner.WORKLOADS) == 7
     assert len(runner.run_specs()) == 49
     assert module.OUT.name == "nmrc_periodic_cache_packet_lb_512"
 
     by_key = {scheme.key: scheme for scheme in runner.SCHEMES}
     workload = runner.WORKLOADS[0]
-    for key in ("netaware", "sglb", "ar"):
+    for key in ("netaware", "glb", "ar"):
         command = runner.build_command(
             workload, by_key[key], Path("traffic.cm"), Path("logout.dat"), 512)
         assert command[command.index("-lb") + 1] == by_key[key].lb

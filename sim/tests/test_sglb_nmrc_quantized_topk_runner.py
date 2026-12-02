@@ -26,15 +26,15 @@ def main():
     for item in specs:
         argv = item["command"]
         expected = module.VARIANTS[item["variant"]]
-        assert argv[argv.index("-lb") + 1] == "sglb"
+        assert argv[argv.index("-lb") + 1] == "glb"
         assert argv[argv.index("-roce_transport_semantics") + 1] == \
             "mrc_exact_bounded"
         assert argv[argv.index("-roce_trim_recovery") + 1] == "exact"
-        assert argv[argv.index("-sglb_update_us") + 1] == "1"
-        assert argv[argv.index("-sglb_gcn_update_us") + 1] == "5"
-        assert argv[argv.index("-sglb_score_mode") + 1] == expected[0]
-        assert int(argv[argv.index("-sglb_nmrc_levels") + 1]) == expected[1]
-        assert int(argv[argv.index("-sglb_min_choices") + 1]) == 3
+        assert argv[argv.index("-glb_update_us") + 1] == "1"
+        assert argv[argv.index("-glb_gcn_update_us") + 1] == "5"
+        assert argv[argv.index("-glb_score_mode") + 1] == expected[0]
+        assert int(argv[argv.index("-glb_nmrc_levels") + 1]) == expected[1]
+        assert int(argv[argv.index("-glb_min_choices") + 1]) == 3
 
 
 if __name__ == "__main__":

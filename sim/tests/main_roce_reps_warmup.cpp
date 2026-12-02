@@ -35,23 +35,16 @@ int main() {
     src._flow_started = true;
     src._state_send = RoceSrc::READY;
     src.reset_reps_buffer();
+    expect(src._reps_lb->buffer.explore_counter == 0,
+           "local NS-3 REPS must start in ordinary cache/random mode");
 
-    src._reps_buffer[0].cached_ev = 0;
-    src._reps_buffer[0].valid = true;
-    src._reps_head = 1;
-    src._reps_valid_count = 1;
+    src._reps_lb->buffer.add(0);
 
     srandom(1);
     uint32_t first = src.choose_path(Packet::PRIO_LO, false);
-    uint32_t second = src.choose_path(Packet::PRIO_LO, false);
-    expect(first == second, "warmup packets within one REPS buffer width should reuse the exploratory EV");
-    expect(src._reps_valid_count == 1, "warmup exploration should not consume cached clean EVs");
-
-    for (int i = 0; i < 14; ++i)
-        src.choose_path(Packet::PRIO_LO, false);
-    src.choose_path(Packet::PRIO_LO, false);
-    expect(src._reps_selected_ev == 0,
-           "after warmup, REPS should recycle the oldest cached clean EV");
-    expect(src._reps_valid_count == 0, "cached clean EV should be consumed after warmup");
+    expect(first == 0,
+           "local NS-3 REPS must consume an available clean EV immediately");
+    expect(src._reps_lb->buffer.getNumberFreshEntropies() == 0,
+           "initial REPS selection must consume the oldest clean EV");
     return 0;
 }

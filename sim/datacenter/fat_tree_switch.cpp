@@ -1,10 +1,15 @@
 // -*- c-basic-offset: 4; indent-tabs-mode: nil -*-
 #include "fat_tree_switch.h"
 #include "sglb_score_topk.h"
+#include "../glb_audit.h"
+#include "../glb_quality.h"
+#include "../mrc_glb_experiment.h"
+#include "../fabric_audit.h"
 #include "routetable.h"
 #include "fat_tree_topology.h"
 #include "callback_pipe.h"
 #include "queue_lossless.h"
+#include "queue_lossless_input.h"
 #include "queue_lossless_output.h"
 #include "compositequeue.h"
 #include "ecnqueue.h"
@@ -18,12 +23,35 @@
 #include <limits>
 
 unordered_map<BaseQueue*,uint32_t> FatTreeSwitch::_port_flow_counts;
-uint64_t FatTreeSwitch::_shared_buffer_bytes = 9ULL * 1024 * 1024;
-double FatTreeSwitch::_shared_ingress_alpha = 0.0625;
+uint64_t FatTreeSwitch::_shared_buffer_bytes = 20ULL * 1024 * 1024;
+double FatTreeSwitch::_shared_ingress_alpha = 0.125;
 double FatTreeSwitch::_shared_egress_alpha = 1.0;
+CongaConfig FatTreeSwitch::_conga_config = CongaConfig::literature_defaults();
+uint64_t FatTreeSwitch::_shared_trim_threshold_bytes = 0;
 uint64_t FatTreeSwitch::_shared_headroom_bytes = 256 * 1024;
+uint64_t FatTreeSwitch::_shared_xon_gap_bytes = 0;
 uint64_t FatTreeSwitch::_shared_buffer_overflows_total = 0;
 uint64_t FatTreeSwitch::_shared_buffer_peak_bytes = 0;
+
+void FatTreeSwitch::account_conga_egress(BaseQueue* egress,
+                                         uint32_t wire_bytes) {
+    if (_strategy != ECMP || !egress || egress->is_last_hop() || !wire_bytes)
+        return;
+    const simtime_picosec period = _conga_config.dre_period_ps;
+    CongaDreState& state = _conga_dre[egress];
+    const simtime_picosec now = eventlist().now();
+    if (_conga_dre_epoch == UINT64_MAX) _conga_dre_epoch = now;
+    if (!state.last_decay)
+        state.last_decay = _conga_config.dre_global_phase ? _conga_dre_epoch : now;
+    if (now > state.last_decay) {
+        const uint64_t periods = (now - state.last_decay) / period;
+        if (periods) {
+            state.bytes = conga_decay_dre(state.bytes, periods);
+            state.last_decay += periods * period;
+        }
+    }
+    state.bytes += wire_bytes;
+}
 
 // Match the ns-3.19 experiment's MurmurHash3-style five-tuple ECMP family.
 // htsim does not carry UDP ports separately, so the stable flow id occupies
@@ -68,13 +96,19 @@ static FatTreeSwitch::PaperSglbFactors paper_sglb_remote_factors(
     const vector<BaseQueue*>& lag = top->queues_nup_nlp[spine][destination_tor];
     double queue_sum = 0.0;
     double utilization_sum = 0.0;
+    FatTreeSwitch* owner = dynamic_cast<FatTreeSwitch*>(top->switches_up[spine]);
     uint32_t lag_ports = 0;
     for (size_t i = 0; i < lag.size(); ++i) {
         BaseQueue* queue = lag[i];
         if (!queue || queue->maxsize() == 0)
             continue;
-        queue_sum += static_cast<double>(queue->queuesize()) / queue->maxsize();
-        utilization_sum +=
+        const uint64_t bytes = FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB && owner ?
+            owner->paper_sglb_data_queued(queue) : queue->queuesize();
+        queue_sum += FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB ?
+            GlbQualityModel::instance().queueFraction(bytes, queue->maxsize()) :
+            static_cast<double>(bytes) / queue->maxsize();
+        utilization_sum += FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB && owner ?
+            owner->paper_sglb_remote_utilization(queue) :
             static_cast<double>(queue->peek_average_utilization()) / 100.0;
         ++lag_ports;
     }
@@ -95,7 +129,11 @@ static FatTreeSwitch::PaperSglbFactors paper_sglb_remote_factors(
             BaseQueue* queue = output[bundle];
             if (!queue || queue->maxsize() == 0)
                 continue;
-            busy_sum += static_cast<double>(queue->queuesize()) / queue->maxsize();
+            const uint64_t bytes = FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB && owner ?
+                owner->paper_sglb_data_queued(queue) : queue->queuesize();
+            busy_sum += FatTreeSwitch::_strategy == FatTreeSwitch::PAPER_SGLB ?
+                GlbQualityModel::instance().queueFraction(bytes, queue->maxsize()) :
+                static_cast<double>(bytes) / queue->maxsize();
             ++busy_ports;
         }
     }
@@ -123,6 +161,18 @@ public:
         _sw->sglb_periodic_refresh_exports();
     }
 
+private:
+    FatTreeSwitch* _sw;
+};
+
+class PaperSglbTimer : public EventSource {
+public:
+    PaperSglbTimer(EventList& events, FatTreeSwitch* sw)
+        : EventSource(events, "paper_sglb_sample"), _sw(sw) {}
+    void doNextEvent() {
+        _sw->_paper_sglb_timer_pending = false;
+        _sw->paper_sglb_refresh_remote();
+    }
 private:
     FatTreeSwitch* _sw;
 };
@@ -167,7 +217,8 @@ FatTreeSwitch::FatTreeSwitch(EventList& eventlist, string s, switch_type t, uint
     // when the experiment payload is configured larger.
     _shared_mmu = new BroadcomMmu(_shared_buffer_bytes,
         1048, _shared_ingress_alpha,
-        _shared_egress_alpha, _shared_headroom_bytes);
+        _shared_egress_alpha, _shared_headroom_bytes,
+        Packet::data_packet_size(), _shared_xon_gap_bytes);
     _shared_buffer_overflows = 0;
     _pipe = new CallbackPipe(delay,eventlist, this);
     _uproutes = NULL;
@@ -185,6 +236,15 @@ FatTreeSwitch::FatTreeSwitch(EventList& eventlist, string s, switch_type t, uint
     _paper_sglb_gcn_dirty = false;
     _paper_sglb_gcn_has_sent = false;
     _fib = new RouteTable();
+}
+
+FatTreeSwitch::~FatTreeSwitch() {
+    if (_paper_sglb_timer) {
+        eventlist().cancelPendingSource(*_paper_sglb_timer);
+        delete _paper_sglb_timer;
+    }
+    for (auto& port : _paper_sglb_activity)
+        port.first->set_activity_observer(NULL, NULL);
 }
 
 void FatTreeSwitch::shared_register_ingress(const void* queue) {
@@ -238,13 +298,50 @@ uint64_t FatTreeSwitch::shared_pause_threshold(uint32_t pg) const {
 }
 
 bool FatTreeSwitch::shared_should_mark_ecn(const void* egress, uint32_t queue,
-        uint64_t kmin, uint64_t kmax, double sample01) const {
+        uint64_t kmin, uint64_t kmax, double pmax, double sample01) const {
     return _shared_mmu->shouldMarkEcn(_shared_egress_ports.at(egress), queue,
-        kmin, kmax, sample01);
+        kmin, kmax, pmax, sample01);
 }
 
 uint64_t FatTreeSwitch::shared_buffer_used() const {
     return _shared_mmu->totalIngressBytes();
+}
+
+void FatTreeSwitch::configure_shared_physical_ports(
+        uint32_t ingress, uint32_t egress) {
+    _shared_mmu->configurePhysicalPorts(ingress, egress);
+}
+
+uint32_t FatTreeSwitch::shared_ingress_port_count() const {
+    return _shared_mmu->ingressPortCount();
+}
+
+uint32_t FatTreeSwitch::shared_egress_port_count() const {
+    return _shared_mmu->egressPortCount();
+}
+
+uint64_t FatTreeSwitch::shared_reserved_bytes() const {
+    return _shared_mmu->reservedBytes();
+}
+
+uint64_t FatTreeSwitch::shared_aggregate_headroom_bytes() const {
+    return _shared_mmu->aggregateHeadroomBytes();
+}
+
+uint64_t FatTreeSwitch::shared_ingress_pool_limit_bytes() const {
+    return _shared_mmu->ingressPoolLimitBytes();
+}
+
+uint64_t FatTreeSwitch::shared_egress_pool_limit_bytes() const {
+    return _shared_mmu->egressPoolLimitBytes();
+}
+
+uint64_t FatTreeSwitch::shared_empty_xoff_bytes(uint32_t pg) const {
+    return _shared_mmu->pauseThresholdBytes(pg);
+}
+
+uint64_t FatTreeSwitch::shared_xon_gap_bytes() const {
+    return _shared_mmu->xonGapBytes();
 }
 
 void FatTreeSwitch::receivePacket(Packet& pkt){
@@ -290,22 +387,12 @@ void FatTreeSwitch::receivePacket(Packet& pkt){
         if (_strategy == ECMP) {
             BaseQueue* egress = nh->size() ? dynamic_cast<BaseQueue*>(nh->at(0)) : NULL;
             if (egress && !egress->is_last_hop()) {
-                const simtime_picosec period = timeFromUs(32.0);
-                const simtime_picosec tau = timeFromUs(160.0);
+                account_conga_egress(egress, pkt.size() + 48);
                 CongaDreState& state = _conga_dre[egress];
-                const simtime_picosec now = eventlist().now();
-                if (!state.last_decay)
-                    state.last_decay = now;
-                if (now > state.last_decay) {
-                    const uint64_t periods = (now - state.last_decay) / period;
-                    if (periods) {
-                        state.bytes = conga_decay_dre(state.bytes, periods);
-                        state.last_decay += periods * period;
-                    }
-                }
-                state.bytes += pkt.size() + 48;
+                const simtime_picosec period = _conga_config.dre_period_ps;
                 const uint32_t metric = conga_quantize_dre(
-                    state.bytes, egress->bitrate(), tau, 3);
+                    state.bytes, egress->bitrate(), period,
+                    _conga_config.alpha, _conga_config.quantization_bits);
                 if (pkt.type() == ROCE &&
                     ((RocePacket&)pkt).lbtag() != UINT32_MAX) {
                     RocePacket& data = (RocePacket&)pkt;
@@ -617,13 +704,7 @@ uint8_t FatTreeSwitch::paper_sglb_ar_level(double value) {
         if (value < 0.60) return 2;
         return 3;
     }
-    if (value < 0.05)
-        return 0;
-    if (value < 0.10)
-        return 1;
-    if (value < 0.20)
-        return 2;
-    return 3;
+    return GlbQualityModel::instance().level(value);
 }
 
 vector<uint32_t> FatTreeSwitch::paper_sglb_best_level(
@@ -783,6 +864,12 @@ bool FatTreeSwitch::paper_sglb_emit_due(
         now - last_sent >= interval;
 }
 
+bool FatTreeSwitch::paper_sglb_reuse_flowlet(
+    simtime_picosec last_packet, simtime_picosec now,
+    simtime_picosec flowlet_gap) {
+    return now >= last_packet && now - last_packet < flowlet_gap;
+}
+
 double FatTreeSwitch::paper_sglb_noisy_or(double local, double remote) {
     local = std::max(0.0, std::min(1.0, local));
     remote = std::max(0.0, std::min(1.0, remote));
@@ -836,10 +923,17 @@ vector<uint32_t> FatTreeSwitch::paper_sglb_strict_topk(
 bool FatTreeSwitch::paper_sglb_accept_gcn(
     PaperSglbRemoteState& state, bool link_up, double remote_queue,
     double remote_utilization, double remote_busyness, uint8_t level,
-    uint64_t version, simtime_picosec received_at) {
-    if (_paper_sglb_ablation != PAPER_SGLB_ABLATION_NO_VERSION &&
-        state.valid && version <= state.version)
-        return false;
+    uint64_t version, simtime_picosec received_at, simtime_picosec generated_at) {
+    if (generated_at == UINT64_MAX) generated_at = received_at;
+    if (_paper_sglb_ablation != PAPER_SGLB_ABLATION_NO_VERSION) {
+        if (state.valid && version <= state.version)
+            return false;
+        if (_strategy == PAPER_SGLB &&
+            (generated_at > received_at ||
+             received_at - generated_at > _paper_sglb_remote_lease ||
+             (state.valid && generated_at < state.generated_at)))
+            return false;
+    }
     state.level = level;
     state.version = version;
     state.link_up = link_up;
@@ -847,16 +941,26 @@ bool FatTreeSwitch::paper_sglb_accept_gcn(
     state.remote_utilization = paper_sglb_clamp01(remote_utilization);
     state.remote_busyness = paper_sglb_clamp01(remote_busyness);
     state.received_at = received_at;
+    state.generated_at = generated_at;
     state.valid = true;
     return true;
 }
 
+bool FatTreeSwitch::paper_sglb_remote_fresh(
+    const PaperSglbRemoteState& state, simtime_picosec now) {
+    return state.valid && now >= state.generated_at &&
+        now - state.generated_at <= _paper_sglb_remote_lease;
+}
+
 void FatTreeSwitch::initialize_paper_sglb(
     FatTreeTopology* topology, simtime_picosec propagation_delay) {
+    if(MrcGlbExperiment::instance().enabled() && !MrcGlbExperiment::instance().monitor())return;
     const bool shadow_gcn = _strategy == SGLB &&
         _sglb_ofat_factor == SGLB_OFAT_SHADOW_GCN;
     if (_strategy != PAPER_SGLB && !shadow_gcn)
         return;
+    const char* trace = getenv("HTSIM_GLB_TRACE");
+    if (trace) _paper_sglb_trace = std::string(trace) != "0";
     if (!topology || FatTreeTopology::get_tiers() != 2) {
         cerr << "sglb-paper requires a two-tier Clos topology" << endl;
         abort();
@@ -879,8 +983,9 @@ void FatTreeSwitch::initialize_paper_sglb(
                 BaseQueue* queue = lag[bundle];
                 PaperSglbLocalState state;
                 state.queue = queue && queue->maxsize() ?
-                    static_cast<double>(queue->queuesize()) /
-                        queue->maxsize() : 1.0;
+                    (_strategy == PAPER_SGLB ? GlbQualityModel::instance().queueFraction(
+                        queue->queuesize(), queue->maxsize()) :
+                        static_cast<double>(queue->queuesize()) / queue->maxsize()) : 1.0;
                 state.utilization = queue ?
                     static_cast<double>(queue->peek_average_utilization()) /
                         100.0 : 1.0;
@@ -945,15 +1050,115 @@ void FatTreeSwitch::initialize_paper_sglb(
             producer.last_sample = now;
             producer.valid = true;
         }
-        producer_switch->_paper_sglb_gcn_dirty = true;
+        // Initialized caches already contain the initial snapshot. There is
+        // nothing to advertise until observed data activity changes it.
+        producer_switch->_paper_sglb_gcn_dirty = shadow_gcn;
         producer_switch->_paper_sglb_gcn_has_sent = false;
         producer_switch->_paper_sglb_gcn_version = 0;
         producer_switch->_paper_sglb_gcn_last_sent = 0;
+        if (_strategy == PAPER_SGLB) {
+            for (const auto& destination : topology->queues_nup_nlp[spine])
+                for (BaseQueue* queue : destination)
+                    if (queue) {
+                        producer_switch->_paper_sglb_activity[queue];
+                        queue->set_activity_observer(
+                            paper_sglb_queue_activity, producer_switch);
+                    }
+        }
     }
+}
+
+void FatTreeSwitch::paper_sglb_queue_activity(
+    void* context, BaseQueue& queue, const Packet& packet,
+    simtime_picosec serviced) {
+    if(MrcGlbExperiment::instance().enabled() && !MrcGlbExperiment::instance().monitor())return;
+    if (_strategy != PAPER_SGLB)
+        return;
+    FatTreeSwitch* sw = static_cast<FatTreeSwitch*>(context);
+    if (packet.type() == SGLB_GCN) {
+        uint64_t& bytes = sw->_paper_sglb_control_bytes[&queue];
+        if (serviced) bytes = bytes >= packet.size() ? bytes - packet.size() : 0;
+        else bytes += packet.size();
+        return;
+    }
+    if (serviced) {
+        PaperSglbPortActivity& activity = sw->_paper_sglb_activity[&queue];
+        activity.services.push_back(std::make_pair(sw->eventlist().now(), serviced));
+        activity.busy += serviced;
+    }
+    sw->paper_sglb_schedule_sample();
+}
+
+uint64_t FatTreeSwitch::paper_sglb_data_queued(BaseQueue* queue) const {
+    auto it = _paper_sglb_control_bytes.find(queue);
+    const uint64_t control = it == _paper_sglb_control_bytes.end() ? 0 : it->second;
+    const uint64_t queued = static_cast<uint64_t>(queue->queuesize());
+    return queued > control ? queued - control : 0;
+}
+
+double FatTreeSwitch::paper_sglb_remote_utilization(BaseQueue* queue) {
+    PaperSglbPortActivity& activity = _paper_sglb_activity[queue];
+    const simtime_picosec now = eventlist().now();
+    const simtime_picosec window = queue->utilization_window();
+    const simtime_picosec cutoff = now > window ? now - window : 0;
+    while (!activity.services.empty() && activity.services.front().first < cutoff) {
+        activity.busy -= activity.services.front().second;
+        activity.services.pop_front();
+    }
+    // Same completed-service window as BaseQueue, excluding GCNs so that
+    // feedback cannot generate a permanent feedback/utilization loop.
+    return window ? std::min(1.0, static_cast<double>(activity.busy) / window) : 0.0;
+}
+
+bool FatTreeSwitch::paper_sglb_remote_state(
+    uint32_t spine, uint32_t destination, PaperSglbRemoteState& state) const {
+    auto it = _paper_sglb_remote.find(paper_sglb_remote_key(spine, destination));
+    if (it == _paper_sglb_remote.end()) return false;
+    state = it->second;
+    return state.valid;
+}
+
+void FatTreeSwitch::paper_sglb_schedule_sample() {
+    if(MrcGlbExperiment::instance().enabled() && !MrcGlbExperiment::instance().monitor())return;
+    if (_strategy != PAPER_SGLB || _paper_sglb_timer_pending) return;
+    if (!_paper_sglb_timer)
+        _paper_sglb_timer = new PaperSglbTimer(eventlist(), this);
+    _paper_sglb_timer_pending = true;
+    eventlist().sourceIsPendingRel(*_paper_sglb_timer, _paper_sglb_sample_interval);
+}
+
+void FatTreeSwitch::paper_sglb_refresh_remote() {
+    if (_strategy != PAPER_SGLB || !_ft || _type != AGG) return;
+    const simtime_picosec now = eventlist().now();
+    bool changed = false;
+    for (auto& item : _paper_sglb_producers) {
+        PaperSglbProducerState& producer = item.second;
+        producer.current = paper_sglb_remote_factors(_ft, _id, item.first);
+        producer.last_sample = now;
+        producer.valid = true;
+        if(DualLoopAudit::enabled()&&(_id==0||(DualLoopAudit::syncEnabled()&&_id<4))&&item.first==4)
+            cout<<"DualGlbSample time_ps="<<now<<" spine="<<_id<<" dst="<<item.first
+                <<" remote_q="<<producer.current.remote_queue<<" remote_util="<<producer.current.remote_utilization
+                <<" remote_busy="<<producer.current.remote_busyness<<'\n';
+        changed |= !paper_sglb_remote_factors_equal(producer.current, producer.advertised);
+    }
+    bool active = false;
+    for (auto& port : _paper_sglb_activity)
+        active |= paper_sglb_data_queued(port.first) != 0 || !port.second.services.empty();
+    // A busy, unchanged profile needs lease renewal. Idle profiles produce no
+    // heartbeat: receivers expire old information and use local-only scores.
+    _paper_sglb_gcn_dirty = changed || (active && paper_sglb_emit_due(
+        _paper_sglb_gcn_has_sent, _paper_sglb_gcn_last_sent, now,
+        _paper_sglb_gcn_interval));
+    paper_sglb_emit_if_due();
+    if (active || _paper_sglb_gcn_dirty) paper_sglb_schedule_sample();
 }
 
 void FatTreeSwitch::paper_sglb_observe_remote_on_lookup(
     uint32_t destination_tor) {
+    // PAPER_SGLB maintenance belongs to its activity-driven sampler. Keep the
+    // legacy shadow-GCN experiment's lookup behavior isolated below.
+    if (_strategy == PAPER_SGLB) return;
     const bool shadow_gcn = _strategy == SGLB &&
         _sglb_ofat_factor == SGLB_OFAT_SHADOW_GCN;
     if ((_strategy != PAPER_SGLB && !shadow_gcn) || _type != AGG || !_ft)
@@ -992,6 +1197,7 @@ void FatTreeSwitch::paper_sglb_emit_if_due() {
         if (!it->second.valid)
             continue;
         const PaperSglbFactors& factors = it->second.current;
+        GlbAudit::instance().generated(_id, it->first, it->second.last_sample, now);
         const uint8_t port_quality = paper_sglb_ar_level(
             paper_sglb_value(factors));
         records.push_back(SglbGcnRecord(
@@ -1035,13 +1241,18 @@ void FatTreeSwitch::receive_paper_sglb_gcn(SglbGcnPacket& packet) {
     uint64_t accepted = 0;
     for (size_t i = 0; i < packet.record_count(); ++i) {
         const SglbGcnRecord& record = packet.record(i);
-        if (paper_sglb_accept_gcn(
+        const bool audit_accepted = paper_sglb_accept_gcn(
                 _paper_sglb_remote[paper_sglb_remote_key(
                     packet.sender_switch_id(),
                     record.destination_switch_id)],
                 record.link_up, record.remote_queue,
                 record.remote_utilization, record.remote_busyness,
-                record.port_quality, packet.version(), eventlist().now()))
+                record.port_quality, packet.version(), eventlist().now(),
+                packet.generated_at());
+        GlbAudit::instance().feedback(_id, record.destination_switch_id,
+            packet.sender_switch_id(), eventlist().now(),
+            packet.generated_at(), audit_accepted);
+        if (audit_accepted)
             ++accepted;
     }
     if (accepted) {
@@ -1050,6 +1261,10 @@ void FatTreeSwitch::receive_paper_sglb_gcn(SglbGcnPacket& packet) {
     } else {
         ++_paper_sglb_diag_gcn_stale;
     }
+    if (_paper_sglb_trace || DualLoopAudit::syncEnabled())
+        cout << "GLB_GCN switch=" << _id << " sender=" << packet.sender_switch_id()
+             << " version=" << packet.version() << " generated_ps=" << packet.generated_at()
+             << " received_ps=" << eventlist().now() << " accepted=" << accepted << endl;
 }
 
 const char* FatTreeSwitch::paper_sglb_remote_mode_name() {
@@ -1070,12 +1285,21 @@ const char* FatTreeSwitch::paper_sglb_ablation_name() {
 }
 
 uint32_t FatTreeSwitch::paper_sglb_route(vector<FibEntry*>* ecmp_set,
-                                         Packet& pkt) {
+                                         Packet& pkt, bool observe_only) {
     ++_paper_sglb_diag_route_calls;
     const uint32_t dst_tor = _ft->HOST_POD_SWITCH(pkt.dst());
     vector<uint8_t> levels(ecmp_set->size(), 255);
     vector<bool> available(ecmp_set->size(), false);
     vector<uint64_t> tie_keys(ecmp_set->size(), 0);
+    const bool audit_enabled = GlbAudit::instance().enabled();
+    vector<uint32_t> audit_spines;
+    vector<double> audit_scores;
+    vector<bool> audit_hot, audit_known;
+    if (audit_enabled) audit_spines.resize(ecmp_set->size(), UINT32_MAX);
+    if (audit_enabled) audit_scores.resize(ecmp_set->size(), 0.0);
+    if (audit_enabled && pkt.type()==ROCE) {
+        audit_hot.resize(ecmp_set->size(),false);audit_known.resize(ecmp_set->size(),false);
+    }
     const simtime_picosec now = eventlist().now();
     for (uint32_t i = 0; i < ecmp_set->size(); ++i) {
         FibEntry* entry = (*ecmp_set)[i];
@@ -1083,6 +1307,7 @@ uint32_t FatTreeSwitch::paper_sglb_route(vector<FibEntry*>* ecmp_set,
         BaseQueue* local = route && route->size() > 0 ?
             dynamic_cast<BaseQueue*>(route->at(0)) : NULL;
         const uint32_t spine = sglb_next_hop_id(entry);
+        if (audit_enabled) audit_spines[i] = spine;
         available[i] = local && spine != UINT32_MAX &&
             sglb_entry_available(entry);
         if (!available[i])
@@ -1093,7 +1318,7 @@ uint32_t FatTreeSwitch::paper_sglb_route(vector<FibEntry*>* ecmp_set,
                 local_sample.valid, local_sample.last_update, now,
                 _paper_sglb_sample_interval)) {
             local_sample.queue = local->maxsize() ?
-                static_cast<double>(local->queuesize()) / local->maxsize() : 1.0;
+                GlbQualityModel::instance().queueFraction(local->queuesize(),local->maxsize()) : 1.0;
             local_sample.utilization =
                 static_cast<double>(local->peek_average_utilization()) / 100.0;
             local_sample.last_update = now;
@@ -1133,6 +1358,10 @@ uint32_t FatTreeSwitch::paper_sglb_route(vector<FibEntry*>* ecmp_set,
             factors.remote_utilization = 1.0;
             factors.remote_busyness = 1.0;
             ++_paper_sglb_diag_remote_missing;
+        } else if (!paper_sglb_remote_fresh(remote->second, now)) {
+            // Preserve the version/source-time watermark, but do not apply an
+            // expired remote congestion penalty or claim remote health.
+            ++_paper_sglb_diag_remote_expired;
         } else {
             factors.remote_queue = remote->second.remote_queue;
             factors.remote_utilization = remote->second.remote_utilization;
@@ -1140,20 +1369,102 @@ uint32_t FatTreeSwitch::paper_sglb_route(vector<FibEntry*>* ecmp_set,
             available[i] = available[i] && remote->second.link_up;
         }
         levels[i] = paper_sglb_ar_level(paper_sglb_value(factors));
-        tie_keys[i] = (static_cast<uint64_t>(random()) << 32) ^ random();
+        if (audit_enabled) audit_scores[i] = paper_sglb_value(factors);
+        if (audit_enabled && pkt.type()==ROCE) {
+            const bool local_hot=_lossless_ecn_kmax_bytes && local->queuesize()>=0 &&
+                static_cast<uint64_t>(local->queuesize())>=_lossless_ecn_kmax_bytes;
+            const bool remote_fresh=_paper_sglb_remote_mode==PAPER_SGLB_REMOTE_DIRECT ||
+                _paper_sglb_ablation==PAPER_SGLB_ABLATION_LEGACY_TRANSPORT ||
+                (remote!=_paper_sglb_remote.end() && paper_sglb_remote_fresh(remote->second,now));
+            const uint64_t reference=GlbQualityModel::instance().queue_reference_bytes;
+            // A clamped reference below Kmax cannot prove whether the remote queue crossed Kmax.
+            const bool remote_known=remote_fresh && (!reference || reference>=_lossless_ecn_kmax_bytes ||
+                factors.remote_queue<1.0);
+            const double qmax=GlbQualityModel::instance().queueFraction(_lossless_ecn_kmax_bytes,local->maxsize());
+            audit_known[i]=local_hot || remote_known;
+            audit_hot[i]=local_hot || (remote_known && _lossless_ecn_kmax_bytes && factors.remote_queue>=qmax);
+        }
+        if (audit_enabled && remote != _paper_sglb_remote.end() &&
+            remote->second.valid)
+            GlbAudit::instance().feedback(_id, dst_tor, spine, now,
+                remote->second.generated_at,
+                paper_sglb_remote_fresh(remote->second, now), true);
+        if (audit_enabled)
+            GlbAudit::instance().path(_id, dst_tor, spine, now,
+                {{factors.local_queue, factors.local_utilization,
+                  factors.remote_queue, factors.remote_utilization,
+                  factors.remote_busyness}}, paper_sglb_value(factors), levels[i]);
+        if (_paper_sglb_trace) {
+            cout << "GLB_PATH switch=" << _id << " flow=" << pkt.flow_id()
+                 << " candidate=" << i << " spine=" << spine
+                 << " score=" << paper_sglb_value(factors)
+                 << " level=" << static_cast<uint32_t>(levels[i])
+                 << " remote_q=" << factors.remote_queue
+                 << " remote_util=" << factors.remote_utilization
+                 << " remote_busy=" << factors.remote_busyness;
+            if (remote != _paper_sglb_remote.end())
+                cout << " remote_version=" << remote->second.version
+                     << " remote_status=" << (paper_sglb_remote_fresh(remote->second, now) ?
+                         "fresh" : "unknown_expired")
+                     << " generated_ps=" << remote->second.generated_at
+                     << " received_ps=" << remote->second.received_at;
+            cout << endl;
+        }
+        if(MrcGlbExperiment::trace(pkt.flow_id())) {
+            const RocePacket* data=pkt.type()==ROCE ? static_cast<const RocePacket*>(&pkt):NULL;
+            cout<<"ConflictGlbCandidate time_ps="<<now<<" flowid="<<pkt.flow_id()
+                <<" psn="<<(data?data->seqno():0)<<" attempt="<<(data?unsigned(data->attempt_id()):0)
+                <<" spine="<<spine<<" score="<<paper_sglb_value(factors)<<" level="<<unsigned(levels[i])
+                <<" local_q="<<factors.local_queue<<" local_util="<<factors.local_utilization
+                <<" remote_q="<<factors.remote_queue<<" remote_util="<<factors.remote_utilization
+                <<" remote_busy="<<factors.remote_busyness
+                <<" local_sample_ps="<<local_sample.last_update
+                <<" remote_generated_ps="<<(remote!=_paper_sglb_remote.end()?remote->second.generated_at:0)
+                <<" remote_received_ps="<<(remote!=_paper_sglb_remote.end()?remote->second.received_at:0)
+                <<" fresh="<<(remote!=_paper_sglb_remote.end()&&paper_sglb_remote_fresh(remote->second,now))
+                <<" available="<<available[i]<<" shadow="<<observe_only;
+            if(DualLoopAudit::syncEnabled()) {
+                DualLoopAudit::instance().snapshot(cout,spine,dst_tor);
+                cout<<" remote_version="<<(remote!=_paper_sglb_remote.end()?remote->second.version:0);
+            }
+            cout<<endl;
+        }
+        if(!observe_only)tie_keys[i] = (static_cast<uint64_t>(random()) << 32) ^ random();
     }
+    if(observe_only)return pathid_ecmp_choice(pkt,ecmp_set->size(),(*ecmp_set)[0]->getDirection());
     vector<uint32_t> candidates =
         _paper_sglb_ablation == PAPER_SGLB_ABLATION_LEGACY_CANDIDATES ?
         paper_sglb_best_level(levels, available, 3) :
         _paper_sglb_selection_mode == PAPER_SGLB_TOPK ?
-        paper_sglb_topk_by_level(
+        paper_sglb_strict_k_by_level(
             levels, available, tie_keys, _paper_sglb_k) :
         paper_sglb_best_level(levels, available, _paper_sglb_k);
     _paper_sglb_diag_candidate_sum += candidates.size();
-    if (candidates.empty())
-        return pathid_ecmp_choice(
-            pkt, ecmp_set->size(), (*ecmp_set)[0]->getDirection());
-    return candidates[random() % candidates.size()];
+    if (_paper_sglb_trace) {
+        cout << "GLB_TOPK switch=" << _id << " flow=" << pkt.flow_id() << " candidates=";
+        for (uint32_t candidate : candidates) cout << candidate << ',';
+        cout << endl;
+    }
+    const uint32_t selected = candidates.empty() ? pathid_ecmp_choice(
+        pkt, ecmp_set->size(), (*ecmp_set)[0]->getDirection()) :
+        candidates[random() % candidates.size()];
+    if(MrcGlbExperiment::trace(pkt.flow_id())) {
+        const RocePacket* data=pkt.type()==ROCE ? static_cast<const RocePacket*>(&pkt):NULL;
+        cout<<"ConflictGlbTop4 time_ps="<<now<<" flowid="<<pkt.flow_id()
+            <<" psn="<<(data?data->seqno():0)<<" attempt="<<(data?unsigned(data->attempt_id()):0)<<" candidates=";
+        for(auto c:candidates)cout<<c<<',';
+        cout<<" selected="<<selected<<endl;
+    }
+    if (audit_enabled) {
+        vector<uint8_t> observed_levels = levels;
+        for (size_t i = 0; i < available.size(); ++i)
+            if (!available[i]) observed_levels[i] = 255;
+        GlbAudit::instance().selection(_id, dst_tor, now, observed_levels,
+            audit_spines, candidates, audit_spines[selected], audit_scores);
+        if(pkt.type()==ROCE)
+            GlbAudit::instance().queueSelection(available,audit_hot,audit_known,candidates,selected);
+    }
+    return selected;
 }
 uint16_t FatTreeSwitch::_ar_fraction = 0;
 uint16_t FatTreeSwitch::_ar_sticky = FatTreeSwitch::PER_PACKET;
@@ -1161,6 +1472,7 @@ simtime_picosec FatTreeSwitch::_sticky_delta = timeFromUs((uint32_t)10);
 double FatTreeSwitch::_ecn_threshold_fraction = 1.0;
 uint64_t FatTreeSwitch::_lossless_ecn_kmin_bytes = 0;
 uint64_t FatTreeSwitch::_lossless_ecn_kmax_bytes = 0;
+double FatTreeSwitch::_lossless_ecn_pmax = 1.0;
 double FatTreeSwitch::_speculative_threshold_fraction = 0.2;
 double FatTreeSwitch::_sglb_downstream_weight = 0.25;
 double FatTreeSwitch::_sglb_queue_weight = 0.5;
@@ -1185,30 +1497,33 @@ simtime_picosec FatTreeSwitch::_sglb_gcn_aging_interval = timeFromUs(30.0);
 simtime_picosec FatTreeSwitch::_paper_sglb_sample_interval = timeFromUs(1.0);
 simtime_picosec FatTreeSwitch::_paper_sglb_gcn_interval = timeFromUs(15.0);
 simtime_picosec FatTreeSwitch::_paper_sglb_gcn_delay = 0;
+simtime_picosec FatTreeSwitch::_paper_sglb_remote_lease = timeFromUs(30.0);
 double FatTreeSwitch::_paper_sglb_weight_local_queue = 0.5;
 double FatTreeSwitch::_paper_sglb_weight_local_util = 0.0;
 double FatTreeSwitch::_paper_sglb_weight_remote_queue = 0.5;
 double FatTreeSwitch::_paper_sglb_weight_remote_util = 0.0;
 double FatTreeSwitch::_paper_sglb_weight_remote_busy = 0.0;
 FatTreeSwitch::PaperSglbSelectionMode FatTreeSwitch::_paper_sglb_selection_mode =
-    FatTreeSwitch::PAPER_SGLB_BEST_LEVEL;
+    FatTreeSwitch::PAPER_SGLB_TOPK;
 FatTreeSwitch::PaperSglbRemoteMode FatTreeSwitch::_paper_sglb_remote_mode =
     FatTreeSwitch::PAPER_SGLB_REMOTE_GCN_PROFILE;
 FatTreeSwitch::PaperSglbAblation FatTreeSwitch::_paper_sglb_ablation =
     FatTreeSwitch::PAPER_SGLB_ABLATION_NONE;
 uint32_t FatTreeSwitch::_paper_sglb_levels = 4;
-uint32_t FatTreeSwitch::_paper_sglb_k = 8;
+uint32_t FatTreeSwitch::_paper_sglb_k = 4;
 double FatTreeSwitch::_paper_sglb_q_low = 0.20;
 double FatTreeSwitch::_paper_sglb_q_high = 0.80;
 uint64_t FatTreeSwitch::_paper_sglb_diag_route_calls = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_candidate_sum = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_remote_missing = 0;
+uint64_t FatTreeSwitch::_paper_sglb_diag_remote_expired = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_gcn_updates = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_gcn_deliveries = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_gcn_packets = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_gcn_bytes = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_gcn_stale = 0;
 uint64_t FatTreeSwitch::_paper_sglb_diag_gcn_profile_updates = 0;
+bool FatTreeSwitch::_paper_sglb_trace = false;
 bool FatTreeSwitch::_sglb_normalize_scores = false;
 bool FatTreeSwitch::_sglb_local_damping = false;
 FatTreeSwitch::SglbScoreMode FatTreeSwitch::_sglb_score_mode =
@@ -2562,10 +2877,23 @@ uint32_t FatTreeSwitch::sglb_next_hop_id(FibEntry* entry) const {
         return UINT32_MAX;
 
     Route *r = entry->getEgressPort();
-    if (!r || r->size() <= 2)
+    if (!r || r->size() == 0)
         return UINT32_MAX;
 
-    FatTreeSwitch* next = dynamic_cast<FatTreeSwitch*>(r->at(2));
+    FatTreeSwitch* next = NULL;
+    if (r->size() > 2)
+        next = dynamic_cast<FatTreeSwitch*>(r->at(2));
+    if (!next) {
+        BaseQueue* output = dynamic_cast<BaseQueue*>(r->at(0));
+        PacketSink* remote = output ? output->getRemoteEndpoint() : NULL;
+        next = dynamic_cast<FatTreeSwitch*>(remote);
+        if (!next) {
+            LosslessInputQueue* ingress =
+                dynamic_cast<LosslessInputQueue*>(remote);
+            if (ingress)
+                next = dynamic_cast<FatTreeSwitch*>(ingress->getSwitch());
+        }
+    }
     if (!next)
         return UINT32_MAX;
 
@@ -3808,14 +4136,14 @@ uint32_t FatTreeSwitch::drill_route(vector<FibEntry*>* ecmp_set, uint32_t dst) {
 
 uint32_t FatTreeSwitch::pathid_ecmp_choice(Packet& pkt, uint32_t hop_count, packet_direction direction) {
     uint32_t choice = UINT32_MAX;
-    // REPS changes the UDP source port to a 16-bit entropy value. Model that
-    // operation at the source ToR instead of mapping EV->path at the endpoint.
+    // REPS and MP-RDMA change the UDP source port to a 16-bit entropy value.
+    // Model the fabric ECMP mapping at the source ToR rather than folding the
+    // virtual-path identifier into the physical path space at the endpoint.
     if (_type == TOR && direction == UP && pkt.type() == ROCE) {
         RocePacket& data = (RocePacket&)pkt;
-        if (data.reps_entropy() && data.routing_entropy() != UINT32_MAX) {
-            // REPS replaces UDP source port with the 16-bit EV. htsim has no
-            // UDP header, so use the stable flow id as the destination-port
-            // identity and pack the two 16-bit ports exactly as ECMP does.
+        if (data.routing_entropy() != UINT32_MAX) {
+            // htsim has no UDP header, so use the stable flow id as the
+            // destination-port identity and pack the two 16-bit ports.
             const uint32_t ports =
                 (data.routing_entropy() & 0xffffu) |
                 ((pkt.flow_id() & 0xffffu) << 16);
@@ -4749,6 +5077,39 @@ void FatTreeSwitch::maybe_update_stor_feedback(Packet& pkt) {
     }
 }
 
+void FatTreeSwitch::prepareConflictFib(std::ostream& out) {
+    if (!MrcGlbExperiment::instance().enabled() || _type!=TOR || !_ft ||
+        _ft->switches_lp.size()<2) return;
+    if (!_uproutes) {
+        // Configuration-only lookup: invoke existing lazy FIB construction
+        // and permutation, without forwarding, processing, or queueing data.
+        class ConfigLookup : public Packet {
+        public:
+            ConfigLookup(PacketFlow& f,const Route& r,uint32_t destination) {
+                set_route(f,r,64,0); _type=IP; set_dst(destination); set_pathid(0);
+            }
+            void free() {}
+            PktPriority priority() const { return PRIO_LO; }
+        };
+        PacketFlow flow(NULL); flow.set_flowid(0); Route route;
+        uint32_t destination=(_id==0?1:0)*_ft->radix_down(TOR_TIER);
+        ConfigLookup query(flow,route,destination);
+        getNextHop(query,NULL);
+    }
+    assert(_uproutes);
+    for(size_t index=0;index<_uproutes->size();++index) {
+        FibEntry* entry=(*_uproutes)[index];
+        PacketSink* queue=entry->getEgressPort()->at(0);
+        uint32_t spine=sglb_next_hop_id(entry),member=UINT32_MAX;
+        if(spine<_ft->queues_nlp_nup[_id].size())
+            for(size_t m=0;m<_ft->queues_nlp_nup[_id][spine].size();++m)
+                if(_ft->queues_nlp_nup[_id][spine][m]==queue)member=m;
+        assert(member!=UINT32_MAX);
+        out<<"ConflictFib leaf="<<_id<<" index="<<index<<" spine="<<spine
+           <<" member="<<member<<" queue="<<FabricAudit::label(queue->nodename())<<endl;
+    }
+}
+
 Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
     if (_strategy == SGLB ||
         (_nmrc_hybrid_enabled && pkt.type() == ROCE) ||
@@ -4772,10 +5133,8 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
             const uint32_t source_leaf = _ft->HOST_POD_SWITCH(data.src());
             CongaPathInfo& learned =
                 _conga_from_leaf[source_leaf][data.lbtag()];
-            const bool changed = learned.metric != data.conga_metric();
             learned.metric = data.conga_metric();
             learned.updated = eventlist().now();
-            learned.dirty = learned.dirty || changed;
             if (data.has_conga_feedback())
                 _conga_to_leaf[source_leaf][data.conga_feedback_path()] =
                     CongaPathInfo(data.conga_feedback_metric(), eventlist().now());
@@ -4816,7 +5175,7 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
             _fib->getRoutes(pkt.dst());
 
     if (available_hops){
-        if ((_strategy == PAPER_SGLB ||
+        if (((_strategy == PAPER_SGLB && (!MrcGlbExperiment::instance().enabled() || MrcGlbExperiment::instance().monitor())) ||
              (_strategy == SGLB &&
               _sglb_ofat_factor == SGLB_OFAT_SHADOW_GCN)) &&
             _type == AGG &&
@@ -4842,7 +5201,8 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
                     ((RocePacket&)pkt).lbtag() != UINT32_MAX) {
                     RocePacket& data = (RocePacket&)pkt;
                     const simtime_picosec now = eventlist().now();
-                    const simtime_picosec flowlet_gap = timeFromUs(500.0);
+                    const simtime_picosec flowlet_gap =
+                        _conga_config.flowlet_timeout_ps;
                     FlowletInfo* flowlet = NULL;
                     unordered_map<uint32_t, FlowletInfo*>::iterator flowlet_it =
                         _conga_flowlet_maps.find(pkt.flow_id());
@@ -4853,8 +5213,23 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
                         flowlet->_last = now;
                     } else {
                         std::vector<uint32_t> scores(available_hops->size(), 0);
-                        const simtime_picosec period = timeFromUs(32.0);
-                        const simtime_picosec tau = timeFromUs(160.0);
+                        const simtime_picosec period =
+                            _conga_config.dre_period_ps;
+                        unordered_map<uint32_t,
+                            unordered_map<uint32_t,CongaPathInfo> >::iterator
+                            to_leaf = _conga_to_leaf.find(destination_leaf);
+                        if (to_leaf != _conga_to_leaf.end()) {
+                            for (unordered_map<uint32_t,CongaPathInfo>::iterator it =
+                                     to_leaf->second.begin();
+                                 it != to_leaf->second.end();) {
+                                if (now >= it->second.updated &&
+                                    now - it->second.updated >
+                                        _conga_config.feedback_age_ps)
+                                    it = to_leaf->second.erase(it);
+                                else
+                                    ++it;
+                            }
+                        }
                         for (uint32_t i = 0; i < available_hops->size(); ++i) {
                             Route* route = (*available_hops)[i]->getEgressPort();
                             BaseQueue* queue = route && route->size() ?
@@ -4862,8 +5237,10 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
                             uint32_t local = 0;
                             if (queue) {
                                 CongaDreState& state = _conga_dre[queue];
+                                if (_conga_dre_epoch == UINT64_MAX) _conga_dre_epoch = now;
                                 if (!state.last_decay)
-                                    state.last_decay = now;
+                                    state.last_decay = _conga_config.dre_global_phase ?
+                                        _conga_dre_epoch : now;
                                 if (now > state.last_decay) {
                                     const uint64_t periods = (now - state.last_decay) / period;
                                     if (periods) {
@@ -4872,27 +5249,40 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
                                     }
                                 }
                                 local = conga_quantize_dre(
-                                    state.bytes, queue->bitrate(), tau, 3);
+                                    state.bytes, queue->bitrate(), period,
+                                    _conga_config.alpha,
+                                    _conga_config.quantization_bits);
                             }
                             uint32_t remote = 0;
-                            unordered_map<uint32_t,
-                                unordered_map<uint32_t,CongaPathInfo> >::iterator
-                                leaf_it = _conga_to_leaf.find(destination_leaf);
-                            if (leaf_it != _conga_to_leaf.end()) {
+                            if (to_leaf != _conga_to_leaf.end()) {
                                 unordered_map<uint32_t,CongaPathInfo>::iterator
-                                    path_it = leaf_it->second.find(i);
-                                if (path_it != leaf_it->second.end()) {
-                                    const simtime_picosec age =
-                                        eventlist().now() - path_it->second.updated;
-                                    remote = age > timeFromMs(10.0) ?
-                                        0 : path_it->second.metric;
-                                }
+                                    path_it = to_leaf->second.find(i);
+                                if (path_it != to_leaf->second.end())
+                                    remote = path_it->second.metric;
                             }
                             scores[i] = std::max(local, remote);
                         }
                         const uint32_t preferred = flowlet ? flowlet->_egress : UINT32_MAX;
-                        uint32_t tie = (uint32_t)random();
-                        ecmp_choice = conga_choose_uplink(scores, preferred, tie);
+                        const uint32_t sample_random = random();
+                        const uint32_t tie = random();
+                        if (_conga_config.uniform_sampling) {
+                            std::vector<uint32_t> indices(scores.size());
+                            for (uint32_t i = 0; i < indices.size(); ++i) indices[i] = i;
+                            const uint32_t count = std::min<uint32_t>(4, indices.size());
+                            std::vector<uint32_t> sampled_scores(count);
+                            uint32_t sampled_preferred = UINT32_MAX;
+                            for (uint32_t i = 0; i < count; ++i) {
+                                const uint32_t j = i + (uint32_t)random() % (indices.size() - i);
+                                std::swap(indices[i], indices[j]);
+                                sampled_scores[i] = scores[indices[i]];
+                                if (indices[i] == preferred) sampled_preferred = i;
+                            }
+                            ecmp_choice = indices[conga_choose_uplink(
+                                sampled_scores, sampled_preferred, tie)];
+                        } else {
+                            ecmp_choice = conga_choose_sampled_uplink(
+                                scores, preferred, sample_random, tie);
+                        }
                         if (getenv("HTSIM_CONGA_DIAG")) {
                             cerr << "CongaDecision time_ps=" << now
                                  << " leaf=" << _id
@@ -4926,31 +5316,16 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
                         _conga_from_leaf.find(destination_leaf);
                     if (fb_leaf != _conga_from_leaf.end() &&
                         !fb_leaf->second.empty()) {
-                        for (unordered_map<uint32_t,CongaPathInfo>::iterator it =
-                                 fb_leaf->second.begin(); it != fb_leaf->second.end();) {
-                            if (eventlist().now() - it->second.updated > timeFromMs(10.0))
-                                it = fb_leaf->second.erase(it);
-                            else
-                                ++it;
-                        }
-                    }
-                    if (fb_leaf != _conga_from_leaf.end() &&
-                        !fb_leaf->second.empty()) {
-                        uint32_t& cursor =
-                            _conga_feedback_cursor[destination_leaf];
-                        for (uint32_t tries = 0;
-                             tries < fb_leaf->second.size(); ++tries) {
-                            unordered_map<uint32_t,CongaPathInfo>::iterator fb =
-                                fb_leaf->second.begin();
-                            std::advance(fb, cursor % fb_leaf->second.size());
-                            cursor++;
-                            if (fb->second.dirty) {
-                                data.set_conga_feedback(fb->first,
-                                    fb->second.metric);
-                                fb->second.dirty = false;
-                                break;
-                            }
-                        }
+                        uint32_t feedback_path = UINT32_MAX;
+                        uint8_t feedback_metric = 0;
+                        if (conga_select_feedback(
+                                fb_leaf->second, now,
+                                _conga_config.feedback_age_ps,
+                                (uint32_t)random(),
+                                feedback_path,
+                                feedback_metric))
+                            data.set_conga_feedback(feedback_path,
+                                                    feedback_metric);
                     }
                 } else {
                     ecmp_choice = pathid_ecmp_choice(
@@ -5039,15 +5414,46 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
                 }
                 break;
             case PAPER_SGLB:
-                if (pkt.flow().background_traffic() &&
-                    _paper_sglb_ablation ==
-                        PAPER_SGLB_ABLATION_LEGACY_BACKGROUND) {
+                if (pkt.flow().background_traffic()) {
                     ecmp_choice = freeBSDHash(
                         pkt.flow_id(), pkt.pathid(), _hash_salt) %
                         available_hops->size();
+                } else if (MrcGlbExperiment::instance().enabled()) {
+                    const bool eligible=MrcGlbExperiment::dataEligible(pkt.type()==ROCE,
+                        pkt.type()==ROCE && static_cast<RocePacket&>(pkt).has_mrc_ev(),
+                        _type==TOR && (*available_hops)[0]->getDirection()==UP,false);
+                    if(eligible && MrcGlbExperiment::instance().monitor())
+                        ecmp_choice=paper_sglb_route(available_hops,pkt,
+                            MrcGlbExperiment::instance().mode==MrcGlbExperiment::SHADOW);
+                    else ecmp_choice=pathid_ecmp_choice(pkt,available_hops->size(),(*available_hops)[0]->getDirection());
                 } else if (_type == TOR &&
                     (*available_hops)[0]->getDirection() == UP) {
-                    ecmp_choice = paper_sglb_route(available_hops, pkt);
+                    if (_ar_sticky == FatTreeSwitch::PER_FLOWLET) {
+                        FlowletInfo* flowlet = NULL;
+                        unordered_map<uint32_t, FlowletInfo*>::iterator it =
+                            _flowlet_maps.find(pkt.flow_id());
+                        if (it != _flowlet_maps.end())
+                            flowlet = it->second;
+                        const simtime_picosec now = eventlist().now();
+                        if (flowlet &&
+                            flowlet->_egress < available_hops->size() &&
+                            paper_sglb_reuse_flowlet(
+                                flowlet->_last, now, _sticky_delta)) {
+                            ecmp_choice = flowlet->_egress;
+                            flowlet->_last = now;
+                        } else {
+                            ecmp_choice = paper_sglb_route(available_hops, pkt);
+                            if (flowlet) {
+                                flowlet->_egress = ecmp_choice;
+                                flowlet->_last = now;
+                            } else {
+                                _flowlet_maps[pkt.flow_id()] =
+                                    new FlowletInfo(ecmp_choice, now);
+                            }
+                        }
+                    } else {
+                        ecmp_choice = paper_sglb_route(available_hops, pkt);
+                    }
                 } else if (_paper_sglb_ablation ==
                                PAPER_SGLB_ABLATION_ALL_SWITCH_DECISIONS) {
                     ecmp_choice = paper_sglb_route(available_hops, pkt);
@@ -5063,6 +5469,52 @@ Route* FatTreeSwitch::getNextHop(Packet& pkt, BaseQueue* ingress_port){
             }
         
         FibEntry* e = (*available_hops)[ecmp_choice];
+        if(A2aQaAudit::enabled() && pkt.type()==ROCE && pkt.flow().background_traffic() &&
+           _type==TOR && e->getDirection()==UP)
+            A2aQaAudit::background(pkt.flow_id(),_id,pkt.pathid(),ecmp_choice,sglb_next_hop_id(e));
+        if(MrcGlbExperiment::instance().enabled() && MrcGlbExperiment::trace(pkt.flow_id())) {
+            const RocePacket* data=pkt.type()==ROCE?static_cast<const RocePacket*>(&pkt):NULL;
+            const RoceAck* ack=pkt.type()==ROCEACK?static_cast<const RoceAck*>(&pkt):NULL;
+            const RoceNack* nack=pkt.type()==ROCENACK?static_cast<const RoceNack*>(&pkt):NULL;
+            const RoceEvProbe* probe=pkt.type()==ROCEEVPROBE?static_cast<const RoceEvProbe*>(&pkt):NULL;
+            const bool up=_type==TOR && e->getDirection()==UP;
+            uint32_t stable=pkt.flow().background_traffic()?freeBSDHash(pkt.flow_id(),pkt.pathid(),_hash_salt)%available_hops->size():
+                pathid_ecmp_choice(pkt,available_hops->size(),e->getDirection());
+            cout<<"ConflictRoute time_ps="<<eventlist().now()<<" flowid="<<pkt.flow_id()<<" type="<<pkt.type()
+                <<" kind="<<(data?"data":pkt.type()==ROCEACK?"ack":pkt.type()==ROCENACK?"nack":pkt.type()==ROCEEVPROBE?"ev-probe":"control")
+                <<" location="<<(up?"source-up":"other")<<" switch="<<_id
+                <<" psn="<<(data?std::to_string(data->seqno()):ack&&ack->has_delivered_psn()?std::to_string(ack->delivered_psn()):nack&&nack->has_missing_psn()?std::to_string(nack->missing_psn()):"unknown")
+                <<" attempt="<<(data?int(data->attempt_id()):nack&&nack->has_attempt_id()?int(nack->attempt_id()):-1)
+                <<" ev="<<(data&&data->has_mrc_ev()?std::to_string(data->mrc_ev()):ack&&ack->has_mrc_ev()?std::to_string(ack->mrc_ev()):nack&&nack->has_mrc_ev()?std::to_string(nack->mrc_ev()):"unknown")
+                <<" stable="<<stable<<" actual="<<ecmp_choice
+                <<" stable_spine="<<(up?std::to_string(sglb_next_hop_id((*available_hops)[stable])):"unknown")
+                <<" actual_spine="<<(up?std::to_string(sglb_next_hop_id(e)):"unknown")
+                <<" background="<<pkt.flow().background_traffic()<<" queue="<<FabricAudit::label(e->getEgressPort()->at(0)->nodename());
+            if(ack) cout<<" delivered_psn="<<(ack->has_delivered_psn()?std::to_string(ack->delivered_psn()):"unknown")
+                <<" cumulative_ack="<<ack->ackno()<<" echoed_ts_ps="<<ack->ts()
+                <<" originalEV="<<(ack->has_mrc_ev()?std::to_string(ack->mrc_ev()):"unknown")
+                <<" wire_attempt=-1 attempt_association=unknown echoed_path="<<pkt.pathid();
+            else if(nack) cout<<" missing_psn="<<(nack->has_missing_psn()?std::to_string(nack->missing_psn()):"unknown")
+                <<" wire_attempt="<<(nack->has_attempt_id()?int(nack->attempt_id()):-1)
+                <<" cumulative_ack="<<nack->ackno()<<" originalEV="<<(nack->has_mrc_ev()?std::to_string(nack->mrc_ev()):"unknown")
+                <<" echoed_path="<<pkt.pathid();
+            else if(probe) cout<<" target_ev="<<probe->target_ev()<<" request_id="<<probe->request_id()
+                <<" response="<<probe->response();
+            else if(!data) cout<<" identity=unknown";
+            cout<<endl;
+        }
+        if (_strategy == PAPER_SGLB && _paper_sglb_trace)
+            cout << "GLB_EXIT switch=" << _id << " flow=" << pkt.flow_id()
+                 << " type=" << pkt.type() << " time_ps=" << eventlist().now()
+                 << " override=" << pkt.flow().background_traffic()
+                 << " actual_exit=" << ecmp_choice
+                 << " queue=" << e->getEgressPort()->at(0)->nodename() << endl;
+        // GLB owns the physical source-leaf egress.  Endpoint selectors keep
+        // their logical identity in MRC EV / REPS entropy metadata, while
+        // pathid records the actual path and is echoed by ACK/NACK feedback.
+        if (_strategy == PAPER_SGLB && _type == TOR &&
+            e->getDirection() == UP && pkt.type() == ROCE)
+            pkt.set_pathid(ecmp_choice);
         pkt.set_direction(e->getDirection());
         if (used_sglb_candidates && _type == TOR &&
             e->getDirection() == UP && pkt.type() == ROCE) {

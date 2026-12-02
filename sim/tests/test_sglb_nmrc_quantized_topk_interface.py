@@ -10,11 +10,11 @@ def main():
         encoding="utf-8")
     required = (
         "nmrc_quantized_topk",
-        "-sglb_nmrc_levels 4|8",
-        'else if (!strcmp(argv[i],"-sglb_nmrc_levels"))',
+        "-glb_nmrc_levels 4|8",
+        'else if (!strcmp(argv[i],"-glb_nmrc_levels"))',
         "sglb n-mrc levels ",
         "nmrc_levels ",
-        "SGLB_SCORE_NMRC_QUANTIZED_TOPK",
+        "GLB_SCORE_NMRC_QUANTIZED_TOPK",
     )
     for marker in required:
         assert marker in source, marker
