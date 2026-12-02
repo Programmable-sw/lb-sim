@@ -19,10 +19,11 @@ public:
   if(ce) bytes_=payload_bytes/divisor_>=bytes_?mtu_:std::max(mtu_,bytes_-payload_bytes/divisor_);
   else {bytes_+=payload_bytes*mtu_/bytes_;if(maxwnd_)bytes_=std::min(bytes_,maxwnd_);}
  }
- bool nack(uint64_t psn,uint64_t attempt,uint64_t payload_bytes,bool pretrim,bool current) {
+ bool nack(uint64_t psn,uint64_t attempt,uint64_t payload_bytes,bool pretrim,bool current,bool exempt_event_trim=false) {
   if(!current||!feedback_.insert({psn,attempt}).second)return false;
   // Origin is observational only: every valid NACK uses the native decrease.
   if(pretrim)++pretrim_;else ++ordinary_;
+  if(pretrim&&exempt_event_trim)return true;
   uint64_t old=bytes_;
   bytes_=payload_bytes>=bytes_?mtu_:std::max(mtu_,bytes_-payload_bytes);
   if(pretrim&&bytes_<old)++pretrim_decreases_;

@@ -115,15 +115,26 @@ def extract(source,dest):
     pd.DataFrame(pauses,columns=['start_us','end_us']).to_csv(dest/'NIC_PAUSE_INTERVALS.csv',index=False)
     return st,rt,events,pauses
 
-def figures():
+def figures(include_cwnd=False):
     cases=[('DCQCN','dcqcn',REF/'dcqcn/main'),('DCTCP_variant','dctcp',REF/'dctcp/main'),
         ('DCTCP_variant + Trimming (ρ=0.25)','dctcp_rho025',OUT/'trim-main')]
     plt.rcParams.update({'font.family':'Noto Sans CJK JP','axes.unicode_minus':False})
-    data=[(title,key,source,*extract(source,OUT/key)) for title,key,source in cases]
+    if include_cwnd:
+        # Plot-only extension: read frozen CSVs, never launch simulations.
+        cases=cases[1:]
+        data=[]
+        for title,key,source in cases:
+            d=OUT/key
+            st=pd.read_csv(d/'STATE_025US.csv');rt=pd.read_csv(d/'RATE_1US.csv')
+            events=pd.read_csv(d/'PG_EVENTS.csv').to_dict('records') if (d/'PG_EVENTS.csv').stat().st_size>1 else []
+            pauses=list(pd.read_csv(d/'NIC_PAUSE_INTERVALS.csv').itertuples(index=False,name=None))
+            data.append((title,key,source,st,rt,events,pauses))
+    else:
+        data=[(title,key,source,*extract(source,OUT/key)) for title,key,source in cases]
     ymax=max(1300,max(max(st.egress_bytes.max(),st.xoff_bytes.max())/1024*1.08 for _,_,_,st,_,_,_ in data))
     summaries=[]
     for title,key,source,st,rt,events,pauses in data:
-        fig,ax=plt.subplots(4,1,figsize=(14,11),sharex=True,constrained_layout=True)
+        fig,ax=plt.subplots(5 if include_cwnd else 4,1,figsize=(14,13 if include_cwnd else 11),sharex=True,constrained_layout=True)
         ax[0].plot(rt.end_us,rt.source_wire_gbps_5us,color='purple',lw=1.0,label='源NIC总发送（10QP）')
         ax[0].plot(rt.end_us,rt.arrival_wire_gbps_5us,color='tab:blue',lw=.8,alpha=.75,label='到达目的Leaf')
         ax[0].set_ylim(0,450);ax[0].set_ylabel('Gbps');ax[0].set_title('① 实际发送与到达速率（5μs滑动平均）',loc='left')
@@ -139,18 +150,28 @@ def figures():
         ax[3].plot(rt.end_us,rt.consume_memory_gbps_5us,color='green',label='Host实际消费（含RX记账字节）')
         ax[3].plot(rt.end_us,rt.host_capacity_gbps,color='black',ls='--',label='配置消费能力')
         ax[3].set_ylim(0,450);ax[3].set_ylabel('Gbps');ax[3].set_title('④ 目的NIC host消费（5μs滑动平均）',loc='left')
-        ax[3].set_xlabel('仿真时间 μs')
+        if include_cwnd:
+            ax[4].plot(st.time_us,st.cwnd_bytes/1048576,color='tab:purple',label='10QP cwnd之和')
+            ax[4].plot(st.time_us,st.outstanding_accounted_bytes/1048576,color='tab:orange',ls='--',label='10QP未确认在途记账量之和')
+            ax[4].set_ylim(0,4.5);ax[4].set_ylabel('MiB')
+            ax[4].set_title('⑤ 拥塞窗口与未确认在途量（每QP独立限窗，窗口不可互借）',loc='left')
+            st[['time_us','cwnd_bytes','outstanding_accounted_bytes']].to_csv(OUT/key/'CWND.csv',index=False)
+        ax[-1].set_xlabel('仿真时间 μs')
         for a in ax:
             a.axvline(129,color='black',ls=':',lw=1)
             a.set_xlim(100,1500);a.grid(alpha=.2);a.legend(loc='upper right',ncol=2,fontsize=9)
         for a,b in pauses:ax[2].axvspan(a,b,color='orange',alpha=.15)
         fig.suptitle(title+'\n10QP共享400G，OS1/64NIC，α=1/16；129μs起Host消费400→200G；橙色=末跳PFC暂停',fontsize=14)
-        fig.savefig(OUT/key/'FOUR_PANELS.png',dpi=160);plt.close(fig)
+        fig.savefig(OUT/key/('FIVE_PANELS_CWND.png' if include_cwnd else 'FOUR_PANELS.png'),dpi=160);plt.close(fig)
+        if include_cwnd:
+            continue
         c=m.read(source/'CHECK.json');s=c['checks']['summary'];p=c['checks']['pause_summary']
         summaries.append(dict(case=key,last_ack_us=max(f['time_us'] for f in c['flows']),fabric_pause_link_us=p['fabric_pause_link_us'],
             trim_packets=s['trimmed_packets'],pg_peak_100_1500_bytes=int(st.pg_bytes.max()),
             source_rate_100_1500_gbps=float(rt[rt.start_us>=100].source_wire_gbps.mean()),
             host_consumption_100_1500_gbps=float(rt[rt.start_us>=100].consume_memory_gbps.mean())))
+    if include_cwnd:
+        return
     pd.DataFrame(summaries).to_csv(OUT/'SUMMARY.csv',index=False)
     (OUT/'README.md').write_text('''# 10QP：DCQCN / DCTCP_variant / DCTCP_variant＋ρ0.25
 

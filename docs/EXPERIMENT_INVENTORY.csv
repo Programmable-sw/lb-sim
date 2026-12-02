@@ -7,12 +7,6 @@ adaptive-permutation-gamma01-20261110,experiments/pretrim/results/adaptive-permu
 adaptive-threshold-20261110,experiments/pretrim/results/adaptive-threshold-20261110,PAIRED.csv;RESULTS.csv
 adaptive-victim-20261110,experiments/pretrim/results/adaptive-victim-20261110,PAIRED.csv;RESULTS.csv
 adaptive-victim-extra-20261110,experiments/pretrim/results/adaptive-victim-extra-20261110,PAIRED.csv;RESULTS.csv
-dcqcn-abcd-ablation-20261109,experiments/pretrim/results/dcqcn-abcd-ablation-20261109,
-dcqcn-barre-dequeue-tune-20261122,experiments/pretrim/results/dcqcn-barre-dequeue-tune-20261122,RESULTS.csv
-dcqcn-dequeue-retune-20261122,experiments/pretrim/results/dcqcn-dequeue-retune-20261122,RESULTS.csv
-dcqcn-extra-stability-20261124,experiments/pretrim/results/dcqcn-extra-stability-20261124,RESULTS.csv
-dcqcn-keep95-slower-decrease-20261123,experiments/pretrim/results/dcqcn-keep95-slower-decrease-20261123,RESULTS.csv
-dcqcn-recovery-20-40-20261122,experiments/pretrim/results/dcqcn-recovery-20-40-20261122,RESULTS.csv
 dequeue-ecn-default-20261119,experiments/pretrim/results/dequeue-ecn-default-20261119,
 dequeue-ecn-rho-matrix-20261119,experiments/pretrim/results/dequeue-ecn-rho-matrix-20261119,ALL_FLOWS.csv;PAIRED_RESULTS.csv;PERMUTATION_RESULTS.csv;RESULTS.csv;RESULT_MANIFEST.csv;VICTIM_RESULTS.csv;WORKLOAD_SUMMARY.csv
 event-driven-trimming-nack-20261110,experiments/pretrim/results/event-driven-trimming-nack-20261110,ABSOLUTE_RESULTS.csv;ALL_COMPARISONS.csv;PAIRED_RESULTS.csv

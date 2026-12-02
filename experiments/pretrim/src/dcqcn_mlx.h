@@ -24,7 +24,7 @@ struct DcqcnMlxConfig {
   auto c=nvidia_barre();c.ai_gbps=.020;c.hai_gbps=.050;
   c.recovery_us=30;c.cnp_us=1;c.decrease_us=4;
   c.alpha_initial_override=1;c.first_cnp_initialize=false;
-  c.min_dec_percent=90;c.initial_gbps=20;return c;
+  c.min_dec_percent=88;c.initial_gbps=20;return c;
  }
  static DcqcnMlxConfig nvidia_barre(){
   DcqcnMlxConfig c;c.nvidia=true;c.g=1.0/256;c.ai_gbps=.010;c.hai_gbps=.050;
@@ -38,6 +38,7 @@ class DcqcnMlxState {
  unsigned timer_stage_=0,byte_stage_=0;
  uint64_t alpha_time_=0,last_cut_=0,sent_bytes_=0;
  bool target_dirty_=true, startup_recovery_=false;
+ bool cut_seen_=false;
 public:
  DcqcnMlxState(double line,const DcqcnMlxConfig& c):c_(c),line_(line),rate_(c.initial_gbps>0?std::min(line,c.initial_gbps):line),target_(rate_){if(c_.nvidia)alpha_=c_.initial_alpha();}
  bool on_cnp(){
@@ -76,13 +77,24 @@ public:
   decrease_cnp_=false;
   if(next>=rate_)return false; // At minimum rate this is feedback, not another cut.
   if(c_.clamp_target||target_dirty_)target_=rate_;
-  rate_=next;target_dirty_=false;last_cut_=now;
+  rate_=next;target_dirty_=false;last_cut_=now;cut_seen_=true;
   timer_stage_=byte_stage_=0;sent_bytes_=0;return true;
  }
  bool decrease_at(uint64_t now){
   advance_alpha(now);
   if(!decrease_cnp_||now-last_cut_<uint64_t(c_.decrease_us*1000000))return false;
   return cut_at(now);
+ }
+ // Caller has already qualified PSN/attempt and filtered duplicate feedback.
+ // Share the CNP decrease clock, but do not synthesize a CNP or change alpha.
+ bool nack_at(uint64_t now){
+  if(cut_seen_&&now-last_cut_<uint64_t(c_.decrease_us*1000000))return false;
+  const double next=std::max(c_.min_gbps,rate_*.5);
+  if(next>=rate_)return false;
+  if(target_dirty_)target_=rate_;
+  rate_=next;target_dirty_=false;last_cut_=now;cut_seen_=true;
+  startup_recovery_=true;timer_stage_=byte_stage_=stage_=0;sent_bytes_=0;
+  return true;
  }
  // Local low-initial-rate extension: probe from actual first transmission.
  // Keep first-CNP alpha initialization independent of recovery activation.

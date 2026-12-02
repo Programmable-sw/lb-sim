@@ -27,6 +27,7 @@ void light_observe_hop(shared_ptr<SimPacket>p,const string&hop,simtime_picosec e
 static string light_text(const string&f,const string&key){string k="\""+key+"\":\"";auto a=f.find(k);if(a==string::npos)return "";a+=k.size();return f.substr(a,f.find('"',a)-a);}
 static uint64_t light_number(const string&f,const string&key){string k="\""+key+"\":";auto a=f.find(k);return a==string::npos?0:stoull(f.substr(a+k.size()));}
 static bool light_emit(const string&e){
+ if(e=="trim_execution_config"||e=="trim_execution_sample"||e=="trim_execution_ingress_gate")return true;
  if(e.compare(0,9,"adaptive_")==0)return true;
  if(hybrid_common_window_cc&&(e=="window_cc_profile"||e=="artifact_qp_initial_config"||e=="artifact_nack_feedback"))return true;
  if(pretrim_event_resume&&(e=="host_consume_rate"||e=="nic_consume_resume"||e=="nic_consume_pause"))return true;

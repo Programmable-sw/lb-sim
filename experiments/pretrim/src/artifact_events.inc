@@ -1,5 +1,6 @@
 // Included inside Experiment. All callbacks below run at actual sender feedback.
 bool artifact_qp(int id)const{
+ if(qp_lb(id)=="ecmp")return false;
  if(independent_window_cc&&unordered_enabled)return true;
  if(!artifact_lb_enabled||!unordered_enabled)return false;
  if(hybrid_qp_enabled)return hybrid_common_window_cc||flows.at(id).role!=ROLE_BACKGROUND;
@@ -70,7 +71,8 @@ void artifact_ack_feedback(shared_ptr<SimPacket>p,const vector<shared_ptr<SimPac
 void artifact_nack_feedback(shared_ptr<SimPacket>p){
  int id=p->flow;auto&f=flows[id];uint64_t old=artifact_cc_window(id);
  bool current=pretrim::nack_can_retire_attempt(f.outstanding_psns.count(p->psn),p->attempt,latest_retrans_attempt[p->psn]);
- bool accepted=artifact_cc_name=="nscc"?artifact_nscc[id]->nack(p->psn,p->attempt,p->payload,p->pretrim_origin,current,ev.now(),f.outstanding_bytes):artifact_dctcp[id]->nack(p->psn,p->attempt,artifact_dctcp[id]->accounted_bytes(p->payload,1),p->pretrim_origin,current);
+ bool accepted=artifact_cc_name=="nscc"?artifact_nscc[id]->nack(p->psn,p->attempt,p->payload,p->pretrim_origin,current,ev.now(),f.outstanding_bytes):artifact_dctcp[id]->nack(p->psn,p->attempt,artifact_dctcp[id]->accounted_bytes(p->payload,1),p->pretrim_origin,current,trim_nack_ecn_only);
+ if(accepted&&p->pretrim_origin&&trim_nack_ecn_only){++trim_nack_exemptions;trim_nack_exempt_decreases+=artifact_cc_window(id)<old;}
  if(accepted&&qp_protocol(id)=="mprdma")artifact_mp[id].nack(p->entropy);
  // processNack dispatches PATH_NACK too: it can exit an expired freeze,
  // but cannot insert a good entropy or enter freezing.

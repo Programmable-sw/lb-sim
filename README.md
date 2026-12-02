@@ -2,7 +2,7 @@
 
 基于 htsim，研究接收端消费受限时，Leaf Event-driven Trimming 能否限制 PFC 向上游扩散、改善 Victim 通信，并量化受阻通信的裁剪与可靠恢复代价。
 
-## 模型配置
+## 常规 B3 模型配置
 
 - **网络**：128 NIC、8 Leaf、8 Spine，400 Gbit/s；链路传播 1 μs，额外交换流水线 0 ns。
 - **包长**：MTU 4150 B，逻辑头 64 B，最大 Payload 4086 B；末包按实际长度计账。
@@ -13,16 +13,9 @@
 
 ## Trimming 方案
 
-预 Trimming 仅作用于收到真实下游 PFC PAUSE 的 Leaf 出口，在完整包准入前判断：
+Leaf 在完整数据包准入前做决定。固定和自适应出口水线比较预计入队后的 TX 占用。Ingress 根据向该出口供包的入口 PG 深度开启，观察到出口背压结束即撤销裁剪。
 
-```text
-出口 PAUSE 有效 && 队列内存占用 + 新包内存大小 > 水线
-```
-
-满足条件时裁剪 Payload，64 B Header 经控制队列到达接收端，触发 PRETRIM-NACK 和可靠重传。新发与重传使用相同条件，已排队的 Payload 不回收。当前 DCTCP 的有效裁剪 NACK 与普通 NACK 均按被 NACK 的 Payload 字节数降窗，最低为一个 MTU。
-
-- **固定水线**：默认 100 KiB；`off` 关闭提前裁剪，`0` 在 PAUSE 期间裁剪所有新完整包。
-- **ρ 自适应水线**：根据相关入口 PG 到 XOFF 的最小余量计算绝对水线；在 α=1/8 的冻结模型中，`K = floor(max(0, min_margin) × 8ρ / 9)`，不叠加当前出口队列占用。
+裁剪时保留 64 B Header，经控制队列送达接收 NIC，触发 NACK 与选择性重传。已入队的完整包继续按原调度出队。DCTCP-v 对有效 NACK 按被确认缺失的 Payload 字节数降窗，最低为一个 MTU。
 
 ## 负载与观测
 
@@ -39,7 +32,18 @@
 
 # 实验运行
 
-在仓库根目录执行。需要 Python 3、g++、make；绘图依赖 numpy、pandas、matplotlib、tabulate。专题实验需已有对应 `results/` 中的冻结构建和输入。
+在仓库根目录执行。需要 Python 3、g++、make；绘图依赖 numpy、pandas、matplotlib、tabulate。较早的专题实验使用本地 `results/` 中的冻结构建和输入。
+
+## 主方案 · 1 μs 快照驱动的动态出口水线
+
+64 NIC、OS1、400 Gbit/s，OPS / DCTCP-v。Leaf 每 1 μs 采集入口 PG 占用、动态 XOFF 和出口 PFC，1 μs 后拿到该批读数。观测到 PAUSE 即在对应出口启用水线 `K = floor(β × 当前剩余 shared buffer)`，观测到恢复即关闭。β 由最近一批入口余量计算，支持连续值及 4 bit 向下量化。
+
+```bash
+make -C experiments/pretrim/studies/snapshot_beta -j4
+python3 experiments/pretrim/studies/snapshot_beta/replay.py linear-sync8-2qp beta-discrete 200 41
+```
+
+实验包括 Strict8（1 QP/对）、Linear-sync16（1 QP/对）、Linear-sync8（2 QP/对），同时保留 No Trim、Egress、Ingress、Ingress-XON 四组对照。[实验参数与 β 推导](experiments/pretrim/studies/snapshot_beta/README.md) · [三种调度对照结果](experiments/pretrim/studies/snapshot_beta/comparison.csv)
 
 ## 旧版 Victim 与 Permutation 实验
 
@@ -74,14 +78,9 @@ python3 experiments/pretrim/run_permutation_immediate.py
 
 观察受阻流与健康流 FCT、整体完成时间，以及水线更新时机对 PFC 和裁剪开销的影响。
 
-## DCQCN 最近调优
+## DCQCN 默认参数
 
-```bash
-python3 experiments/pretrim/studies/dcqcn-extra-stability-20261124/run.py
-python3 experiments/pretrim/studies/dcqcn-extra-stability-20261124/report.py
-```
-
-观察降速幅度、恢复周期和 AI/HAI 对队列波动、吞吐及多 QP 公平性的影响。
+每 QP 初速 20 Gbps，恢复周期 30 μs，AI/HAI 为 20/50 Mbps。由 CNP 触发降速时，至少保留原速率的 88%。Leaf 和 Spine 的 ECN 水线均为 250/1500 KiB。[完整参数](experiments/pretrim/dcqcn_default_parameters.json)
 
 ## 最新单发送端观测：DCQCN / DCTCP_v / DCTCP_v + Trim
 
@@ -116,3 +115,27 @@ python3 experiments/pretrim/run_ten_qp_rho025_four_panels.py
 ## 待复现：64 节点 OS1 Victim 实验
 
 后续可沿用上述 **OS1、α_ingress=1/16、每源多 QP** 配置，在统一包含 XON 触发修正和 ECN 出队标记的模型下，复现无裁剪、固定水线和 ρ 自适应水线的 Victim 对照。重点复核 Victim FCT、PFC 扩散、队列积压及裁剪恢复代价。**此项尚未执行**，当前单发送端观测不能替代 Victim 实验结论。
+
+## 独立仿真的裁剪配置
+
+**Ingress** 按 Leaf 出口的数据优先级独立控制。观察到该出口被下游 PFC 暂停后，检查同优先级、且有完整数据包驻留在该出口的入口 PG。任一关联 PG 的占用达到 `max(0, 动态 XOFF − 192 KiB)`，即开启该出口的裁剪。开启后即使 PG 回落，也持续裁剪新到达该出口的完整数据包。**观察到出口解除暂停时立即关闭**。物理 PFC 仍按自身的 XOFF、XON 和 headroom 条件恢复。
+
+| 裁剪方式 | 独立仿真入口 | 决策依据 |
+|---|---|---|
+| 固定出口水线 | `--trim-threshold 100` | 预计入队后的 TX 占用超过 100 KiB 时裁剪。水线为 0 时，已观察到 PAUSE 的出口裁剪每个新到的完整包。 |
+| ρ 出口水线 | `--trim-ingress-rho 0.25` | 识别到暂停时安装 `K = floor[ρ × max(min_margin, 0) / (1 + α)]`，随后逐包比较预计 TX 占用与 K。 |
+| Egress 余量水线 | `--trim-tx-margin-kib 192` | 识别到暂停时安装 `K = max(0, min_margin − 192 KiB)`，随后逐包比较预计 TX 占用与 K。 |
+| Ingress 门控 | `--trim-ingress-margin-kib 192` | 实时检查关联 PG，达到开启线后保持至观察到该出口恢复。 |
+
+`min_margin` 为同优先级入口 PG 到动态 XOFF 的最小余量。绝对出口水线在同一次观测到的暂停中只安装一次。独立入口缺省采用固定 100 KiB，`--trim-threshold off` 关闭提前裁剪。ASTRA 和 Direct 入口用 `--trim-policy ingress` 选择 Ingress，余量默认 192 KiB。
+
+### PFC 观测时序
+
+裁剪方式与 PFC 检测模型可独立选择。两种模型都读取实时队列和动态 XOFF，额外水线安装时延为零。
+
+- `--trim-execution-model ideal` 为默认值，出口实际暂停和恢复均在事件发生时可见。
+- `--trim-execution-model polled` 默认每 2 μs 采样一次，1 μs 后返回样本。持续的状态改变在 1–3 μs 后可见，短于采样间隔的完整暂停可能漏检。Ingress 在首个显示恢复的样本返回时关闭。
+
+## Chakra / ASTRA输入与直接A2A输入
+
+两种入口共用 RDMA 网络模型。`AstraSim_RDMA_HTSim` 接收由 Chakra 和 ASTRA 展开的通信，`Direct_RDMA_HTSim` 在本地生成 A2A。两者均支持 Ingress、出口水线及理想或轮询检测。[输入、调度和参数说明](docs/ASTRA_TRIM_PARITY.md)

@@ -13,7 +13,7 @@
     "--dcqcn-ai-gbps": "0.02",
     "--dcqcn-hai-gbps": "0.05",
     "--dcqcn-fast-cycles": "1",
-    "--dcqcn-min-dec-percent": "90",
+    "--dcqcn-min-dec-percent": "88",
     "--dcqcn-first-cnp-initialize": "off",
     "--dcqcn-clamp-target": "off",
     "--dcqcn-initial-rate-gbps": "20",
@@ -25,5 +25,5 @@
   },
   "byte_threshold_bytes": 2097088,
   "underlying_model": "nvidia-barre",
-  "selected_date": "2026-11-10"
+  "selected_date": "2026-11-30"
 }

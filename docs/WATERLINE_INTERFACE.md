@@ -1,6 +1,6 @@
-# 预 Trimming 水线接口
+# 固定出口水线接口
 
-当前唯一模式为 Leaf 逐出口真实 PFC 门控，默认启用 100 KiB。
+固定出口水线默认 100 KiB，使用目标 Leaf 出口的 PFC 状态。当前 Ingress 与 Egress 的参数见[主说明](../README.md#独立仿真的裁剪配置)。
 
 ```text
 trim = enabled

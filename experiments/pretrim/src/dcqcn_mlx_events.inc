@@ -1,6 +1,7 @@
 uint64_t mlx_ack_ce_count=0,mlx_nack_ce_count=0;
 map<int,unique_ptr<pretrim::DcqcnMlxState>> dcqcn_mlx_states;
 map<int,uint64_t> mlx_recovery_epoch,mlx_cnp_count,mlx_cut_count;
+map<int,uint64_t> mlx_valid_nack_count,mlx_nack_cut_count;
 map<int,double> mlx_min_rate;
 map<int,simtime_picosec> nvidia_recovery_due,nvidia_last_cnp_wire;
 map<int,shared_ptr<SimPacket>> nvidia_np_pending;
@@ -47,6 +48,15 @@ void nvidia_source_tx(shared_ptr<SimPacket> p){
  }
 }
 bool mlx_active(int id){return dcqcn_mlx_states.count(id)&&flows[id].acked<flows[id].packets;}
+void mlx_nack_feedback(shared_ptr<SimPacket> p){
+ int id=p->flow;
+ if(!mlx_active(id)||qp_lb(id)!="ecmp"||
+    !pretrim::nack_can_retire_attempt(flows[id].outstanding_psns.count(p->psn),p->attempt,latest_retrans_attempt[p->psn]))return;
+ const bool cut=dcqcn_mlx_states[id]->nack_at(ev.now());
+ mlx_valid_nack_count[id]++;
+ LIGHT_TRACE("dcqcn_nack_feedback","\"flow\":\""+flows[id].name+"\",\"psn\":"+to_string(p->psn)+",\"attempt\":"+to_string(p->attempt)+",\"cut\":"+(cut?"true":"false"));
+ if(cut){mlx_nack_cut_count[id]++;mlx_sync(id,"nack_half_rate");nvidia_recovery_arm(id);}
+}
 void mlx_sync(int id,const char*reason){
  auto& f=flows[id];auto& s=*dcqcn_mlx_states[id];double old=f.current_rate;
  f.current_rate=s.rate();f.target_rate=s.target();f.alpha=s.alpha();
@@ -110,6 +120,11 @@ void mlx_packet_feedback(shared_ptr<SimPacket> p,bool nack){
  mlx_cnp(p->flow);
 }
 void emit_dcqcn_mlx_summary(){
+ for(auto& x:dcqcn_mlx_states){int id=x.first;
+  cout<<"{\"event\":\"dcqcn_nack_summary\",\"flow\":\""<<flows[id].name
+   <<"\",\"valid_nacks\":"<<mlx_valid_nack_count[id]<<",\"half_rate_cuts\":"<<mlx_nack_cut_count[id]
+   <<",\"decrease_interval_us\":"<<dcqcn_mlx_config.decrease_us<<"}\n";
+ }
  for(auto& x:ecn_port_stats){auto& v=x.second;cout<<"{\"event\":\"ecn_port_summary\",\"port\":\""<<x.first<<"\",\"decisions\":"<<v.decisions<<",\"below_min\":"<<v.below_min<<",\"ramp\":"<<v.ramp<<",\"above_max\":"<<v.above_max<<",\"local_marks\":"<<v.local_marks<<",\"new_ce_marks\":"<<v.new_ce_marks<<",\"queue_sample_sum_bytes\":"<<v.qsum<<",\"queue_sample_max_bytes\":"<<v.qmax<<"}\n";}
 
  if(dcqcn_model=="nvidia-barre"){
