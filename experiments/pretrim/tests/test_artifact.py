@@ -19,7 +19,6 @@ class ArtifactTests(unittest.TestCase):
 using namespace std;
 #define LIGHT_TRACE(...) do {} while(0)
 const unsigned PAYLOAD=4096,HEADER_WIRE=64;
-bool trim_nack_ecn_only=false;unsigned trim_nack_exemptions=0,trim_nack_exempt_decreases=0;
 struct SimPacket{int flow=0,entropy=123;uint64_t psn=7,attempt=0,payload=4096,tx_time_ps=0;int spine=0;bool pretrim_origin=false;};
 struct Flow{string name="test";uint64_t outstanding_bytes=4096;set<uint64_t>outstanding_psns{7};};
 struct Harness{

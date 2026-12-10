@@ -5,6 +5,7 @@ import json
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from comparison_plot import POLICY_COLORS
 
 
 def extract(lines, metrics, output):
@@ -44,7 +45,6 @@ def extract(lines, metrics, output):
 
 def plot(directory, cc, rate, policies):
     fig, axes = plt.subplots(6, 1, figsize=(11, 10), sharex=True, constrained_layout=True)
-    colors = {"off": "#37679f", "smart": "#c4571d", "tail": "#39815b", "fixed": "#75489a"}
     keys = ["source_gbps", "rate_sum_gbps" if cc == "dcqcn" else "cwnd_KiB",
             "pg_KiB", "egress_KiB", "trims_per_2us", "host_gbps"]
     for policy in policies:
@@ -54,13 +54,13 @@ def plot(directory, cc, rate, policies):
             return [float(row[key]) for row in samples]
         t = column("time_us")
         for ax, key in zip(axes, keys):
-            ax.plot(t, column(key), color=colors[policy], lw=1, label=policy)
-        axes[2].plot(t, column("xoff_KiB"), "--", lw=.8, color=colors[policy], label=f"{policy} XOFF")
+            ax.plot(t, column(key), color=POLICY_COLORS[policy], lw=1, label=policy)
+        axes[2].plot(t, column("xoff_KiB"), "--", lw=.8, color=POLICY_COLORS[policy], label=f"{policy} XOFF")
         if policy == "tail":
-            axes[3].plot(t, column("egress_shared_KiB"), "--", lw=.8, color=colors[policy], label="tail shared")
+            axes[3].plot(t, column("egress_shared_KiB"), "--", lw=.8, color=POLICY_COLORS[policy], label="tail shared")
             axes[3].set_yscale("symlog", linthresh=64)
         if policy != "off":
-            axes[3].plot(t, column("threshold_KiB"), ".", ms=2, color=colors[policy], label=f"{policy} threshold")
+            axes[3].plot(t, column("threshold_KiB"), ".", ms=2, color=POLICY_COLORS[policy], label=f"{policy} threshold")
     labels = ["Source wire TX (Gbit/s)", "Sum of rates (Gbit/s)" if cc == "dcqcn" else "Sum of cwnd (KiB)",
               "Ingress PG (KiB)", "Egress (KiB)", "Trims / 2 us", "Host payload (Gbit/s)"]
     for ax, label in zip(axes, labels):

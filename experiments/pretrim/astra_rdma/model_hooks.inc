@@ -6,30 +6,12 @@ struct AstraMessage {
 };
 map<int,AstraMessage> astra_messages;
 size_t astra_capacity=0;
-int64_t astra_trace_message=-1;
-int astra_trace_id=-1;
-uint64_t astra_trace_last_cwnd=UINT64_MAX,astra_trace_last_flight=UINT64_MAX;
-void astra_trace_window(){
- if(astra_trace_id<0)return;
- {
-  int id=astra_trace_id;
-  auto cw=artifact_cc_window(id),flight=flows[id].outstanding_bytes;
-  if(cw==astra_trace_last_cwnd&&flight==astra_trace_last_flight)return;
-  astra_trace_last_cwnd=cw;astra_trace_last_flight=flight;
-  cout<<fixed<<setprecision(6)<<"{\"event\":\"straggler_window\",\"time_us\":"<<timeAsUs(ev.now())
-   <<",\"message\":"<<astra_trace_message<<",\"cwnd_bytes\":"<<cw<<",\"inflight_bytes\":"<<flight<<"}\n";
- }
-}
 uint64_t astra_fixed_wire=0;
 void astra_trace_tx(shared_ptr<SimPacket>p){
  if(lb=="fixed"){
   if(!local_to_leaf(*p)&&p->spine!=0)throw runtime_error("fixed data path changed");
   astra_fixed_wire+=p->wire;
  }
- if(astra_trace_message<0||flows[p->flow].name!="astra-"+to_string(astra_trace_message))return;
- cout<<fixed<<setprecision(6)<<"{\"event\":\"straggler_tx\",\"time_us\":"<<timeAsUs(ev.now())
-  <<",\"message\":"<<astra_trace_message<<",\"payload_bytes\":"<<p->payload<<",\"wire_bytes\":"<<p->wire
-  <<",\"psn\":"<<p->psn<<",\"attempt\":"<<p->attempt<<",\"retransmit\":"<<(p->retransmit?"true":"false")<<"}\n";
 }
 int astra_observed_nic=-1;
 uint64_t astra_observe_end_us=0,astra_host_bytes=0;
@@ -68,7 +50,7 @@ void astra_snapshot(){
 }
 void astra_observe(simtime_picosec at,const string&e,const string&f){
  if(astra_observed_nic<0)return;
- static const set<string> keep={"host_consume_rate","nic_pfc_xoff","nic_pfc_xon","NIC_PFC_RX","leaf_pfc_expire","PFC_TX","PFC_RX","upstream_pfc_expire","switch_mmu_xoff","switch_mmu_xon","trim_execution_sample","trim_execution_ingress_gate"};
+ static const set<string> keep={"host_consume_rate","nic_pfc_xoff","nic_pfc_xon","NIC_PFC_RX","leaf_pfc_expire","PFC_TX","PFC_RX","upstream_pfc_expire","switch_mmu_xoff","switch_mmu_xon","trim_execution_sample"};
  if(!keep.count(e))return;
  cout<<fixed<<setprecision(6)<<"{\"event\":\"astra_causal\",\"kind\":\""<<e<<"\",\"time_us\":"<<timeAsUs(at)<<(f.empty()?"":","+f)<<"}\n";
  if(e=="switch_mmu_xoff"&&light_text(f,"switch")=="leaf"+to_string(leaf_of_nic(astra_observed_nic))){
@@ -100,7 +82,6 @@ void astra_consumed(const shared_ptr<SimPacket>& p){
  }
 }
 public:
-void astra_set_trace_message(int64_t id){astra_trace_message=id;}
 void astra_diagnostics(int nic,uint64_t until){
  astra_observed_nic=nic;astra_observe_end_us=until;
  if(nic>=0)schedule(ev.now(),[this](){astra_sample_loop();});
@@ -130,11 +111,10 @@ void astra_submit(uint64_t token,int src,int dst,uint64_t bytes,function<void()>
  }
  AstraMessage m;m.bytes=bytes;m.on_sent=std::move(tx);m.on_received=std::move(rx);
  astra_messages.emplace(id,std::move(m));
- if(static_cast<int64_t>(token)==astra_trace_message)astra_trace_id=id;
  schedule(ev.now(),[this,id](){send_next(&flows.at(id),0);});
 }
 void astra_schedule(simtime_picosec at,function<void()> fn){schedule(at,std::move(fn));}
-void astra_run(){while(ev.doNextEvent()){++light_dispatched_events;astra_trace_window();}astra_report();}
+void astra_run(){while(ev.doNextEvent()){++light_dispatched_events;}astra_report();}
 bool astra_valid()const{
  if(rx_accounting_violations||mmu_budget_violations||headroom_violations||serializer_overlap_violations||paused_tx_start_violations)return false;
  for(const auto& f:flows)if(f.acked!=f.packets||!f.outstanding_psns.empty())return false;

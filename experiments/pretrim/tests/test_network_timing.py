@@ -19,7 +19,7 @@ class NetworkTimingTests(unittest.TestCase):
      with self.subTest(lb=lb,cc=cc):
       args=json.loads((BASE/f'tests/fixtures/{lb}.json').read_text())['args']
       args[args.index('--traffic-csv')+1]=str(path)
-      args+=['--lb-implementation','artifact','--a2a-cc',cc,'--rx-mode','normal','--trim-threshold','off','--pretrim-flow-control','on','--trace-level','summary']
+      args+=['--lb-implementation','artifact','--a2a-cc',cc,'--rx-mode','normal','--trim-threshold','off','--trace-level','summary']
       p=subprocess.run([str(BIN)]+args,cwd=ROOT,capture_output=True,text=True,timeout=120)
       self.assertEqual(p.returncode,0,p.stderr)
       events=[json.loads(l) for l in p.stdout.splitlines()]
@@ -28,9 +28,6 @@ class NetworkTimingTests(unittest.TestCase):
       self.assertEqual(c['initial_network_rtt_ps'],8337120)
       self.assertEqual(c['initial_network_bdp_bytes'],416856)
       self.assertEqual(c['initial_srtt_us'],8.33712)
-      fc=next(e for e in events if e['event']=='pretrim_fc_config')
-      self.assertEqual(fc['fallback_rtt_us'],8.33712)
-      self.assertEqual(fc['initial_recovery_bdp_packets'],101)
       initial=next(e for e in events if e['event']=='artifact_qp_initial_config')
       self.assertEqual(initial['base_rtt_ps'],8337120)
       self.assertEqual(initial['reps_bdp_packets'],100)

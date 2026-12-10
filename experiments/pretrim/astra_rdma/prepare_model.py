@@ -20,7 +20,7 @@ def prepare(source, target):
     p = target/'main.cpp'
     s = p.read_text()
     edits = [
-        ('fc_source_tx(p);', 'fc_source_tx(p);astra_trace_tx(p);'),
+        ('if(hop==first){LIGHT_TRACE("source_packet_tx"', 'if(hop==first){astra_trace_tx(p);LIGHT_TRACE("source_packet_tx"'),
         (' void trace(simtime_picosec at,const string&e,const string&f=""){',
          ' void trace(simtime_picosec at,const string&e,const string&f=""){astra_observe(at,e,f);'),
         (' void jct_flow_complete(const FlowState&f){',
@@ -45,14 +45,6 @@ def prepare(source, target):
         raise RuntimeError('standalone entry anchor changed')
     s = s.split('\nint main(int argc,char**argv){')[0] + '\n'
     p.write_text(s)
-    # The rho conversion must use the same alpha as the MMU: 1/(1+1/16).
-    rho = target/'ingress_margin_threshold.h'
-    r = rho.read_text()
-    for before,after in [('alpha=1/8','alpha=1/16'),('(8ULL*rho_ppm)','(16ULL*rho_ppm)'),
-                         ('*8ULL*rho_ppm/9000000ULL','*16ULL*rho_ppm/17000000ULL')]:
-        if r.count(before)!=1: raise RuntimeError('rho specialization anchor changed: '+before)
-        r=r.replace(before,after)
-    rho.write_text(r)
     manifest={str(p.relative_to(source)):hashlib.sha256(p.read_bytes()).hexdigest()
               for p in source.rglob('*') if p.is_file() and p.suffix in ('.h','.inc','.cpp')}
     (target/'SOURCE_MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n')

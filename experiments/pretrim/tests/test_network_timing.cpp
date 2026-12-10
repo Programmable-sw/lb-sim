@@ -1,7 +1,6 @@
 #include "network_timing.h"
 #include "artifact_cc.h"
 #include "artifact_lb.h"
-#include "pretrim_flow_control.h"
 #include <cassert>
 int main(){
  using namespace pretrim;
@@ -12,9 +11,6 @@ int main(){
  assert(network_bdp_packets(4150)==100);
  assert(network_bdp_wire_packets(4150)==101);
  assert(network_bdp_wire_packets(4150,83001)==2); // fractional byte still needs another wire packet
- PretrimDomain d;assert(d.base_rtt==NETWORK_RTT_PS);
- d.nack(0,1,0,true);assert(d.next==8337120);
- d.observe_rtt(4000000);assert(d.interval()==4000000);
  ArtifactNscc ns(4086,NETWORK_RTT_PS,NETWORK_RATE_GBPS,50);
  assert(ns.base_rtt_ps()==8337120);
  assert(ns.bdp_bytes()==416856&&ns.max_window_bytes()==625284);

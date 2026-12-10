@@ -1,5 +1,0 @@
-from trim_study import run_study
-
-
-if __name__ == '__main__':
-    run_study(192, ('ingress',), ('--trim-nack-ecn-only', 'on'))

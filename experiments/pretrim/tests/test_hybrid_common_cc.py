@@ -20,12 +20,11 @@ class HybridCommonCcTest(unittest.TestCase):
     events=[json.loads(l) for l in r.stdout.splitlines()]
     cfg=[e for e in events if e['event']=='hybrid_qp_config']
     self.assertEqual(len(cfg),6)
-    self.assertEqual({e['cc'] for e in cfg},{'mprdma_cc'})
+    for e in cfg:self.assertEqual(e['cc'],'dcqcn' if e['role']=='background' else 'mprdma_cc')
     for e in cfg:self.assertEqual(e['lb'],'ecmp' if e['role']=='background' else lb)
     windows=[e for e in events if e['event']=='window_cc_profile']
-    self.assertEqual(len(windows),6)
+    self.assertEqual({e['flow'] for e in windows},{r['flow'] for r in rows[:3]})
     self.assertEqual({e['initial_cwnd_bytes'] for e in windows},{416856})
-    self.assertFalse(any(e['event']=='cnp_send' for e in events))
     self.assertTrue(any(e['event']=='qp_pacing_release' for e in events))
     for row in rows[3:]:
      paths=[e for e in events if e['event']=='protocol_path_select' and e['flow']==row['flow']]

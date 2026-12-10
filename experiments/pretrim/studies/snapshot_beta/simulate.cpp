@@ -69,7 +69,7 @@ int incast_victim(astra_rdma::Backend& network) {
 int main(int argc,char** argv) {
  if(argc<5 || argc>7){
   std::cerr<<"Usage: simulate {strict8|single10|moe64|incast-victim|linear-sync8|linear-sync16|linear-sync8-2qp} "
-           <<"{off|tail|tx-margin|ingress|ingress-xon|beta-continuous|beta-discrete|smart|fixed} "
+           <<"{off|tail|smart|fixed} "
            <<"{50|100|200} {41|42} [mprdma_cc|nscc|dcqcn] [ops|ecmp|fixed]\n";
   return 2;
  }
@@ -80,8 +80,7 @@ int main(int argc,char** argv) {
    throw std::invalid_argument("unknown schedule: "+schedule);
   if(rate!="50" && rate!="100" && rate!="200")throw std::invalid_argument("invalid NIC rate: "+rate);
   if(seed!="41" && seed!="42")throw std::invalid_argument("invalid seed: "+seed);
-  if(policy!="tail" && policy!="off" && policy!="tx-margin" && policy!="ingress" && policy!="ingress-xon" &&
-     policy!="beta-continuous" && policy!="beta-discrete" && policy!="pause-alpha" && policy!="fixed-1over128")throw std::invalid_argument("unknown study policy: "+policy);
+  if(policy!="tail" && policy!="off" && policy!="pause-alpha" && policy!="fixed-1over128")throw std::invalid_argument("unknown study policy: "+policy);
   astra_rdma::BackendConfig config;
   config.cc=argc>=6?argv[5]:"mprdma_cc";
   if(schedule=="moe64" && config.cc=="dcqcn") config.dcqcn_initial_gbps=20;

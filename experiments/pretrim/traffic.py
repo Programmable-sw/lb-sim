@@ -1,4 +1,4 @@
-"""Frozen regular B3 and W1/W2/W3 inputs; no C1/C2 or Gamma sweeps."""
+"""Generate the frozen hybrid workload."""
 import argparse,csv
 from pathlib import Path
 FIELDS=['flow','role','communication_group','src','dst','spine','payload_bytes','start_us','qp_wire_pacing_gbps']
@@ -40,28 +40,6 @@ def b3(seed):
    size=(4,8,16,32,64,128)[(rnd*16+k)%6]*1024
    add(f'{prefix}-short-{s}-{d}-b{rnd}',prefix+'-short',s,d,size,start,100)
  return rows
-def victim(case,seed):
- rows=[];n=2 if case=='W3-2'else 4 if case=='W3-4'else 1
- def row(name,g,s,d,size,start,rate):
-  return dict(flow=name,role='background'if g in('R-long','R-short')else'healthy',communication_group=g,src=s,dst=d,spine=ecmp(seed,s,d),payload_bytes=size,start_us=start,qp_wire_pacing_gbps=rate)
- if case=='W2':
-  ns=[0,1,16,17,32,33,48,49,64,65,80,81,96,97,112,116]
-  rows=[row(f'a2a-healthy-{s}-{d}','R-A2A'if d==112 else'normal-A2A',s,d,524288,100,100)for s in ns for d in ns if s!=d]
-  return rows+[r for r in victim('W1',seed)if r['communication_group']=='victim-short'and r['src']not in ns]
- assert case in('W1','W3-2','W3-4')
- sources=[16*(k//8)+k%8 for k in range(32)]
- for i,s in enumerate(sources):rows.append(row(f'R-long-{s}-to-{112+i%n}','R-long',s,112+i%n,4*1048576,20,25))
- for burst,start in enumerate((100,160,220,280)):
-  for i,s in enumerate(range(64,72)):
-   d=112+(s-64)%n
-   rows.append(row(f'R-short-{s}-b{burst}','R-short',s,d,(4,8,16,32,64,128,16,4)[i]*1024,start,100))
-  for i,s in enumerate(range(80,96)):
-   d=116+i%2
-   rows.append(row(f'victim-short-healthy-{s}-{d}-b{burst}','victim-short',s,d,(4,8,16,32,64,128)[i%6]*1024,start,100))
-  for i,s in enumerate(range(96,104)):
-   rows.append(row(f'control-short-healthy-{s}-b{burst}','control-short',s,104,(4,8,16,32,64,128,16,4)[i]*1024,start,100))
- return rows
-def inputs(case,seed):return b3(seed)if case=='B3'else victim(case,seed)
 def write(path,rows):
  path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
  if path.exists():
@@ -70,4 +48,4 @@ def write(path,rows):
  with path.open('w',newline='')as f:
   w=csv.DictWriter(f,fieldnames=FIELDS,lineterminator='\n');w.writeheader();w.writerows(rows)
 if __name__=='__main__':
- p=argparse.ArgumentParser();p.add_argument('--workload',choices=['B3','W1','W2','W3-2','W3-4'],default='B3');p.add_argument('--seed',type=int,default=41);p.add_argument('--output',type=Path,required=True);a=p.parse_args();write(a.output,inputs(a.workload,a.seed))
+ p=argparse.ArgumentParser();p.add_argument('--seed',type=int,default=41);p.add_argument('--output',type=Path,required=True);a=p.parse_args();write(a.output,b3(a.seed))

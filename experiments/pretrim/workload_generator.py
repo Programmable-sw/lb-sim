@@ -68,7 +68,7 @@ def generate(cdf, seed=41, hosts=128, load=.3, duration_us=1000,
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--workload', choices=['WebSearch', 'AliStorage2019'], default='WebSearch')
+    p.add_argument('--workload', choices=['WebSearch'], default='WebSearch')
     p.add_argument('--seed', type=int, default=41)
     p.add_argument('--hosts', type=int, default=128)
     p.add_argument('--load', type=float, default=.3)

@@ -79,19 +79,6 @@ def measure(lines, schedule, policy):
             episodes[port] = epoch
             states[port] = t, e["paused"]
             trim_count = e["cumulative_trims"]
-        elif event == "snapshot_gate":
-            t, port = e["time_us"], e["port"]
-            num = 16 * max(0, e["xoff"] - e["pg"] - 196608)
-            den = 17 * (16 * (e["xoff"] - 8192) + 15)
-            code = 256 * num // den
-            expected = (code, 256) if policy == "beta-discrete" else (num, den)
-            if (e["num"], e["den"]) != expected or not 0 <= code <= 12:
-                raise ValueError(f"unexpected beta on {port} at {t} us")
-            last, paused = states.get(port, (None, False))
-            if t != e["sample_us"] + 1 or (paused and t != last + 1):
-                raise ValueError(f"unexpected sample time on {port} at {t} us")
-            states[port] = t, e["paused"]
-            trim_count = e["cumulative_trims"]
         elif event == "nscc_qa_summary":
             for key in qa:
                 qa[key] += e[key]
@@ -111,7 +98,7 @@ def measure(lines, schedule, policy):
             or not all(budget[k] for k in ("receiver_delivery_valid", "final_drained", "run_valid"))
             or budget["admission_drops"]):
         raise ValueError("incomplete delivery or invalid simulation")
-    if policy.startswith("beta-") or policy in ("smart", "fixed"):
+    if policy in ("smart", "fixed"):
         if trim_count != summary["trimmed_packets"] or any(paused for _, paused in states.values()):
             raise ValueError("final gate state or trim counter mismatch")
     costs = dict(fabric_link_us=reports["pause_summary"]["fabric_pause_link_us"],
@@ -160,7 +147,7 @@ def measure(lines, schedule, policy):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("schedule", choices=("strict8", "single10", "moe64", "incast-victim", "linear-sync8", "linear-sync16", "linear-sync8-2qp"))
-    parser.add_argument("policy", type=policy_name, choices=("off", "tail", "tx-margin", "ingress", "ingress-xon", "beta-continuous", "beta-discrete", "smart", "fixed"))
+    parser.add_argument("policy", type=policy_name, choices=("off", "tail", "smart", "fixed"))
     parser.add_argument("rate", choices=("50", "100", "200"))
     parser.add_argument("seed", choices=("41", "42"))
     parser.add_argument("--cc",choices=("mprdma_cc","nscc","dcqcn"),default="mprdma_cc")

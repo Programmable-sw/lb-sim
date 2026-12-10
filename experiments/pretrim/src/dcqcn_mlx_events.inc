@@ -132,15 +132,6 @@ void emit_dcqcn_mlx_summary(){
  }
  if(independent_window_cc){LIGHT_TRACE("window_cc_summary","\"cc\":\""+artifact_cc_name+"\",\"initial_window_packets\":50,\"initial_window_payload_bytes\":"+to_string(50*PAYLOAD)+",\"pacing\":\"qp_line_rate\",\"ecn_profile\":\""+string(uet_ecn_profile?"uet_bdp_rounded":"explicit")+"\"");return;}
 
- if(pretrim::is_legacy_dcqcn_profile(dcqcn_model)&&dcqcn_model!="legacy"&&dcqcn_model!="legacy-fixed"&&dcqcn_model!="legacy-hpcc-timers"){
-  auto c=legacy_profile();
-  LIGHT_TRACE("dcqcn_model_summary","\"model\":\""+dcqcn_model+"\",\"ecn_scope\":\""+string(source_leaf_ecn?"all_switch_egresses":"legacy_downstream_only")+"\",\"g\":0.00390625,\"ai_gbps\":"+to_string(c.ai)+",\"hai_gbps\":"+to_string(c.hai)+",\"fast_cycles\":"+to_string(c.fast_cycles)+",\"recovery_timer_us\":"+to_string(c.recovery_us)+",\"alpha_timer_us\":"+to_string(c.independent_timers?1.0:c.recovery_us)+",\"decrease_timer_us\":"+to_string(c.independent_timers?4:0)+",\"independent_alpha_timer\":"+(c.independent_timers?"true":"false")+",\"independent_decrease_timer\":"+(c.independent_timers?"true":"false")+",\"cnp_interval_us\":50,\"alpha_initial\":1,\"byte_trigger_enabled\":true,\"byte_threshold_bytes\":10485760");return;
- }
-
- if(dcqcn_model=="legacy-hpcc-timers"){
-  LIGHT_TRACE("dcqcn_model_summary","\"model\":\"legacy-hpcc-timers\",\"ecn_scope\":\""+string(source_leaf_ecn?"all_switch_egresses":"legacy_downstream_only")+"\",\"alpha_timer_us\":1,\"decrease_timer_us\":4,\"g\":0.00390625,\"ai_gbps\":0.08,\"hai_gbps\":0.8,\"fast_cycles\":1,\"cnp_interval_us\":50,\"recovery_timer_us\":300,\"independent_alpha_timer\":true,\"independent_decrease_timer\":true,\"alpha_initial\":1,\"byte_trigger_enabled\":true,\"byte_threshold_bytes\":10485760");return;
- }
-
  if(dcqcn_model=="legacy"||dcqcn_model=="legacy-fixed"){
   LIGHT_TRACE("dcqcn_model_summary","\"model\":\""+dcqcn_model+"\",\"ecn_scope\":\""+string(source_leaf_ecn?"all_switch_egresses":"legacy_downstream_only")+"\",\"g\":0.00390625,\"ai_gbps\":5,\"hai_gbps\":50,\"cnp_interval_us\":50,\"recovery_timer_us\":55,\"independent_alpha_timer\":false,\"independent_decrease_timer\":false,\"alpha_initial\":"+string(dcqcn_model=="legacy-fixed"?"1":"0")+",\"byte_trigger_enabled\":true,\"byte_threshold_bytes\":10485760");return;
  }

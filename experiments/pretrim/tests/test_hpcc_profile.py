@@ -31,7 +31,7 @@ class HpccFeedbackNetworkTests(unittest.TestCase):
    cfg=next(e for e in ev if e['event']=='dcqcn_model_summary')
    self.assertEqual(cfg['feedback'],'ack-ce');self.assertEqual(cfg['fast_cycles'],1)
    qs=[e for e in ev if e['event']=='ecn_port_summary']
-   self.assertEqual(sum(e['decisions'] for e in qs),8*65*3)
+   self.assertEqual(sum(e['decisions'] for e in qs),65*(7*3+1))
    for e in qs:self.assertEqual(e['decisions'],e['below_min']+e['ramp']+e['above_max'])
 
    # Receiver rejection emits CE-bearing NACKs; ACK feedback mode must retain them.
