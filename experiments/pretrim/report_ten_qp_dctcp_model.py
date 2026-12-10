@@ -69,7 +69,7 @@ def main():
         for a,b in intervals:
             if a<529 and b>100:ax.axvspan(a,b,color='orange',alpha=.12)
         ax.set_xlim(100,529);ax.grid(alpha=.2);ax.legend(fontsize=8,ncol=2,loc='upper left' if i==0 else 'best')
-    fig.suptitle('10QP同时启动：DCTCP_variant，NIC0→NIC56，共享400G链路\nOS1 / 64NIC / α=1/16；橙色阴影=实际末跳PFC暂停；无Trimming')
+    fig.suptitle('10QP同时启动：mprdma_cc，NIC0→NIC56，共享400G链路\nOS1 / 64NIC / α=1/16；橙色阴影=实际末跳PFC暂停；无Trimming')
     fig.savefig(OUT/'TEN_QP_TRANSIENT.png',dpi=160);plt.close(fig)
     print(json.dumps(res,ensure_ascii=False,indent=2))
 

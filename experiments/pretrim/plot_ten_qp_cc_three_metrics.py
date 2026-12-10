@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import run_single_flow_model as m
 
 BASE=Path(__file__).resolve().parent/'results'
-CASES=[('DCQCN',BASE/'ten-qp-dcqcn-model-20261123'),('DCTCP_variant',BASE/'ten-qp-dctcp-model-20261122')]
+CASES=[('DCQCN',BASE/'ten-qp-dcqcn-model-20261123'),('mprdma_cc',BASE/'ten-qp-dctcp-model-20261122')]
 
 def load(d, end_us=529, annotate_xon=False):
     assert (d/'main/CHECK.json').exists()

@@ -62,6 +62,16 @@ old=cc.cwnd(); cc.loss(); assert(cc.cwnd()==old-1);
 for(int i=0;i<100;i++) cc.loss(); assert(cc.cwnd()==1);
 ''')
 
+    def test_local_mp_ack_advances_window_without_spine_credit(self):
+        self.compile_run(r'''
+MpRdmaState mp(128,8,32);
+for(unsigned i=0;i<128;i++)mp.note_sent(i);
+mp.note_data_ack(127,false,-1,false,128);
+assert(mp.snd_una()==128 && mp.ack_credit()==0);
+assert(mp.new_data_allowed(0,~uint64_t(0),false));
+assert(!mp.new_data_allowed(0,~uint64_t(0),true));
+''')
+
     def test_duplicate_echo_advances_native_mp_cumulative_without_credit(self):
         self.compile_run(r'''
 MpRdmaState mp(128,8,32);

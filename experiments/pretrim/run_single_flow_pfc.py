@@ -64,7 +64,7 @@ def task(name,mib,fault,observer=True):
         if k in argv:i=argv.index(k);del argv[i:i+2]
     for k in ('--a2a-cc','--hybrid-common-cc'):remove(k)
     argv[0]=str(OUT/'htsim_pretrim')
-    for k,v in {'--protocol':'dcqcn','--lb':'ecmp','--lb-implementation':'legacy','--hybrid-qp':'off','--window-cc':'dctcp_variant','--traffic-csv':d/'TRAFFIC.csv','--fault-start-us':500,'--pause-us':20000,'--study-end-us':10000,'--rx-mode':'pause' if fault else 'normal','--group':name}.items():setarg(k,v)
+    for k,v in {'--protocol':'dcqcn','--lb':'ecmp','--lb-implementation':'legacy','--hybrid-qp':'off','--window-cc':'mprdma_cc','--traffic-csv':d/'TRAFFIC.csv','--fault-start-us':500,'--pause-us':20000,'--study-end-us':10000,'--rx-mode':'pause' if fault else 'normal','--group':name}.items():setarg(k,v)
     env=os.environ.copy()
     if not observer:env['SINGLE_FLOW_OBSERVER_OFF']='1'
     save(d/'TASK.json',dict(argv=argv,observer=observer,binary_sha256=sha(argv[0]),traffic_sha256=sha(d/'TRAFFIC.csv')))

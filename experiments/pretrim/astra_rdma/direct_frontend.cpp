@@ -7,7 +7,7 @@
 // Standalone synthetic global A2A input, no Chakra/ASTRA dependency at runtime.
 int main(int argc,char**argv){try{
  std::map<std::string,std::string> o;
- const std::set<std::string> known={"--ranks","--pair-bytes","--message-scheduling","--trim-policy","--trim-threshold","--trim-ingress-rho","--trim-execution-model","--trim-ingress-margin-kib","--trim-pfc-poll-us","--trim-pfc-read-delay-us","--fault-nic","--consume-gbps","--fault-start-us","--fault-duration-us","--observe-nic","--observe-until-us","--lb"};
+ const std::set<std::string> known={"--ranks","--pair-bytes","--message-scheduling","--trim-policy","--trim-threshold","--trim-ingress-rho","--trim-execution-model","--trim-ingress-margin-kib","--trim-pfc-poll-us","--trim-pfc-read-delay-us","--fault-nic","--consume-gbps","--fault-start-us","--fault-duration-us","--observe-nic","--observe-until-us","--cc","--lb"};
  for(int i=1;i<argc;i+=2){
   std::string option=argv[i];
   if(!known.count(option))throw std::invalid_argument("unknown option "+option);
@@ -18,7 +18,7 @@ int main(int argc,char**argv){try{
  int ranks=std::stoi(get("--ranks","64"));if(ranks<2||ranks>64)throw std::invalid_argument("ranks");
  uint64_t bytes=std::stoull(get("--pair-bytes","1048576"));
  std::string mode=get("--message-scheduling","native");if(mode!="native"&&mode!="strict8")throw std::invalid_argument("scheduling");
- astra_rdma::BackendConfig c;c.lb=get("--lb","ops");c.trim_policy=get("--trim-policy","off");
+ astra_rdma::BackendConfig c;c.lb=get("--lb","ops");c.cc=get("--cc","auto");c.trim_policy=get("--trim-policy","off");
  c.trim_execution=get("--trim-execution-model","ideal");c.trim_rho=std::stod(get("--trim-ingress-rho","0.125"));
  c.trim_threshold_bytes=std::stoull(get("--trim-threshold","100"))*1024;
  if(o.count("--trim-ingress-margin-kib"))c.trim_margin_bytes=std::stoull(o.at("--trim-ingress-margin-kib"))*1024;

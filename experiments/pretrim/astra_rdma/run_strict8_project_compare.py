@@ -11,7 +11,7 @@ def run(spec):
  groups,policy=spec;d=OUT/f'g{groups}-strict8-{policy}';d.mkdir()
  args=[str(OUT/'Strict8_Group_Compare'),str(groups),policy,'strict8']
  save(d/'TASK.json',dict(argv=args,binary_sha256=sha(Path(args[0])),scheduling='strict8 ACK-driven',
-  groups=groups,bytes_per_pair=1048576,lb='ops',cc='dctcp_variant',fault_nic=56,
+  groups=groups,bytes_per_pair=1048576,lb='ops',cc='mprdma_cc',fault_nic=56,
   fault_start_us=50,fault_duration_us=1000,consume_gbps=200,margin_kib=192,execution='ideal'))
  t=time.monotonic()
  with (d/'stdout.log').open('w') as o,(d/'stderr.log').open('w') as e:
@@ -38,7 +38,7 @@ def combined_report(rows):
  prior.report(allrows)
  allrows+=rows;write_csv(OUT/'ALL_SCHEDULERS.csv',allrows)
  lines=['# Strict8、主项目Direct8与原生ASTRA对照','',
-  '固定64卡OS1、OPS/DCTCP-v、1MiB/消息、NIC56在50–1050us消费200G；No Trim或Ingress-192KiB ideal。',
+  '固定64卡OS1、OPS/mprdma_cc、1MiB/消息、NIC56在50–1050us消费200G；No Trim或Ingress-192KiB ideal。',
   'strict8由本源消息ACK完成补位，实际检查每源未ACK完成数≤8；direct/astra由接收完成推进。',
   '两组32卡按偶数/奇数NIC均匀分布，组0含NIC56。JCT统一为首条提交至最后host交付。','',
   '|组数|调度/入口|策略|组|JCT(us)|有效吞吐(Gbps)|Fabric PAUSE(link-us)|重传MiB|',

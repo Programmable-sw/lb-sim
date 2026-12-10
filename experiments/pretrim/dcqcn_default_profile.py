@@ -7,7 +7,7 @@ PARAMETERS = {
  '--dcqcn-recovery-us':'30', '--dcqcn-ai-gbps':'0.02',
  '--dcqcn-hai-gbps':'0.05', '--dcqcn-fast-cycles':'1',
  '--dcqcn-min-dec-percent':'88', '--dcqcn-first-cnp-initialize':'off',
- '--dcqcn-clamp-target':'off', '--dcqcn-initial-rate-gbps':'20',
+ '--dcqcn-clamp-target':'off', '--dcqcn-initial-rate-gbps':'30',
 }
 def flags():
  return [item for pair in PARAMETERS.items() for item in pair]

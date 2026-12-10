@@ -116,8 +116,8 @@ def extract(source,dest):
     return st,rt,events,pauses
 
 def figures(include_cwnd=False):
-    cases=[('DCQCN','dcqcn',REF/'dcqcn/main'),('DCTCP_variant','dctcp',REF/'dctcp/main'),
-        ('DCTCP_variant + Trimming (ρ=0.25)','dctcp_rho025',OUT/'trim-main')]
+    cases=[('DCQCN','dcqcn',REF/'dcqcn/main'),('mprdma_cc','dctcp',REF/'dctcp/main'),
+        ('mprdma_cc + Trimming (ρ=0.25)','dctcp_rho025',OUT/'trim-main')]
     plt.rcParams.update({'font.family':'Noto Sans CJK JP','axes.unicode_minus':False})
     if include_cwnd:
         # Plot-only extension: read frozen CSVs, never launch simulations.
@@ -173,7 +173,7 @@ def figures(include_cwnd=False):
     if include_cwnd:
         return
     pd.DataFrame(summaries).to_csv(OUT/'SUMMARY.csv',index=False)
-    (OUT/'README.md').write_text('''# 10QP：DCQCN / DCTCP_variant / DCTCP_variant＋ρ0.25
+    (OUT/'README.md').write_text('''# 10QP：DCQCN / mprdma_cc / mprdma_cc＋ρ0.25
 
 三图均为100–1500μs。第一栏源NIC实际总发送与目的Leaf实际到达；第二栏PG与动态XOFF/XON；第三栏出口数据队列；第四栏实际host消费。
 速率采用1μs字节计数，再取5μs后向平均；没有事件的bin补零。线速按wire字节计，host按RX memory记账；CSV同时提供payload消费率。源发送含重传。

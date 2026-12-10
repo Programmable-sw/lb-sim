@@ -142,7 +142,7 @@ def main():
       '独立构建只将Ingress α从1/8替换为1/16并增加被动观测，生产源码及默认二进制未改动。沿用当前UET ECN配置，实际数值见ANALYSIS.json。',
       '', '## 校验', '',
       '128MiB唯一交付、物理资源守恒、最终排空通过；观测开启/关闭的完成事件、summary、budget和实际路径统计完全相同。源端、Leaf到达、Leaf发送、Host消费的Payload字节积分均等于128MiB。',
-      '注意旧summary中的cc名称/initial_window_packets为遗留固定字符串，不作为本次CC参数证据；实际QP配置为dctcp_variant，初始窗口以artifact_qp_initial_config和状态采样为准。summary.fabric_pause_total_us包含NIC最后一跳暂停；真正Fabric指标采用pause_summary.fabric_pause_link_us。',
+      '注意旧summary中的cc名称/initial_window_packets为遗留固定字符串，不作为本次CC参数证据；实际QP配置为mprdma_cc，初始窗口以artifact_qp_initial_config和状态采样为准。summary.fabric_pause_total_us包含NIC最后一跳暂停；真正Fabric指标采用pause_summary.fabric_pause_link_us。',
       f"最终ACK：{final:.6f}μs；NIC→Leaf实际PAUSE区间：{len(intervals)}；Fabric XOFF：{check['checks']['summary']['fabric_pfc_events']}。",
       f"目标PG精确峰值：{exact_pg['peak_bytes']/1024:.3f}KiB；逐MMU检查的精确最小margin：{exact_pg['min_margin_bytes']/1024:.3f}KiB。",
       '', '## 首次事件链与稳定性判断', '',pd.DataFrame(timeline).to_markdown(index=False),

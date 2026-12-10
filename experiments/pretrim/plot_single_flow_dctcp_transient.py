@@ -1,4 +1,4 @@
-"""Plot archived DCTCP_variant measurements; no simulation or model changes."""
+"""Plot archived mprdma_cc measurements; no simulation or model changes."""
 from pathlib import Path
 import json
 import pandas as pd
@@ -24,11 +24,11 @@ window.plot(st.time_us,st.cwnd_bytes/1024,'--',color='black',lw=1,label='cwnd（
 window.plot(st.time_us,st.outstanding_accounted_bytes/1024,':',color='purple',lw=1,label='未确认量（右轴，wire计账）')
 window.set_ylabel('窗口 / 未确认量 KiB');window.set_ylim(0,550)
 window.legend(loc='upper right',fontsize=8)
-axs[1].plot(st.time_us,st.egress_bytes/1024,label='DCTCP_variant ToR TX')
+axs[1].plot(st.time_us,st.egress_bytes/1024,label='mprdma_cc ToR TX')
 axs[1].plot(dc.time_us,dc.egress_bytes/1024,'--',label='DCQCN ToR TX（对照）',alpha=.65)
-axs[1].plot(st.time_us,st.rx_bytes/1024,label='DCTCP_variant NIC RX',alpha=.8)
+axs[1].plot(st.time_us,st.rx_bytes/1024,label='mprdma_cc NIC RX',alpha=.8)
 axs[1].set_ylabel('缓存 KiB');axs[1].set_ylim(-40,1120)
-axs[2].plot(st.time_us,st.pg_bytes/1024,label='DCTCP_variant Ingress PG')
+axs[2].plot(st.time_us,st.pg_bytes/1024,label='mprdma_cc Ingress PG')
 axs[2].plot(st.time_us,st.xoff_bytes/1024,label='动态XOFF',color='red')
 axs[2].set_ylabel('PG / XOFF KiB');axs[2].set_xlabel('仿真时间 μs');axs[2].set_ylim(-40,1180)
 for i,ax in enumerate(axs):
@@ -37,7 +37,7 @@ for i,ax in enumerate(axs):
         if a<529 and b>100:ax.axvspan(a,b,color='orange',alpha=.12)
     ax.set_xlim(100,529);ax.grid(alpha=.2)
     ax.legend(fontsize=8,ncol=2,loc='upper left' if i==0 else 'best')
-fig.suptitle('窗口型DCTCP_variant：NIC消费400→200G后的局部过程\nOS1 / 64NIC / α=1/16；阴影=本组实际末跳PFC暂停；无Trimming')
+fig.suptitle('窗口型mprdma_cc：NIC消费400→200G后的局部过程\nOS1 / 64NIC / α=1/16；阴影=本组实际末跳PFC暂停；无Trimming')
 fig.savefig(OUT/'04_DCTCP_TRANSIENT_COMPARISON.png',dpi=160)
 plt.close(fig)
 print('Saved',OUT/'04_DCTCP_TRANSIENT_COMPARISON.png')

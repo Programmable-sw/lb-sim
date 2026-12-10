@@ -24,7 +24,7 @@ struct DcqcnMlxConfig {
   auto c=nvidia_barre();c.ai_gbps=.020;c.hai_gbps=.050;
   c.recovery_us=30;c.cnp_us=1;c.decrease_us=4;
   c.alpha_initial_override=1;c.first_cnp_initialize=false;
-  c.min_dec_percent=88;c.initial_gbps=20;return c;
+  c.min_dec_percent=88;c.initial_gbps=30;return c;
  }
  static DcqcnMlxConfig nvidia_barre(){
   DcqcnMlxConfig c;c.nvidia=true;c.g=1.0/256;c.ai_gbps=.010;c.hai_gbps=.050;
@@ -68,7 +68,7 @@ public:
  bool awaiting_first_cnp()const{return first_;}
  bool on_cnp_at(uint64_t now){
   if(first_){first_=false;alpha_time_=now;alpha_=c_.initial_alpha();
-   alpha_cnp_=decrease_cnp_=true;return c_.first_cnp_initialize?cut_at(now):false;}
+   alpha_cnp_=decrease_cnp_=true;return c_.first_cnp_initialize && (!cut_seen_ || now-last_cut_>=uint64_t(c_.decrease_us*1000000))?cut_at(now):false;}
   advance_alpha(now);alpha_cnp_=decrease_cnp_=true;return false;
  }
  bool cut_at(uint64_t now){

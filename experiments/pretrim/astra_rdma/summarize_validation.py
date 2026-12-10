@@ -18,7 +18,7 @@ for name in ('a2a4-1MiB','a2a4-two-rounds','a2a64-16KiB','a2a64-1MiB'):
 with (root/'ACCEPTANCE.csv').open('w') as f:
     w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
 lines=['# ASTRA–RDMA–htsim acceptance','',
-       'No fault / no trim, OPS + DCTCP-v, seed41. JCT is the latest ASTRA rank-completion timestamp from workload start (0us), not the stale-timer drain timestamp.',
+       'No fault / no trim, OPS + mprdma_cc, seed41. JCT is the latest ASTRA rank-completion timestamp from workload start (0us), not the stale-timer drain timestamp.',
        '', '|Case|Messages|Payload MiB|JCT us|Wall s|Peak RSS MiB|RTO|Retransmit B|Fabric PAUSE link-us|',
        '|---|---:|---:|---:|---:|---:|---:|---:|---:|']
 for r in rows:

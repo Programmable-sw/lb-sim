@@ -73,7 +73,7 @@ def main():
         axs[0].plot(rt.end_us,rt[k+'_gbps'].rolling(5).mean(),label=label+'（5μs均值）',lw=1)
     axs[0].set_ylabel('速率 Gbps')
     axs[1].plot(st.time_us,st.egress_bytes/1024,label='DCQCN ToR TX')
-    axs[1].plot(old.time_us,old.egress_bytes/1024,label='此前DCTCP_variant ToR TX',alpha=.65)
+    axs[1].plot(old.time_us,old.egress_bytes/1024,label='此前mprdma_cc ToR TX',alpha=.65)
     axs[1].plot(st.time_us,st.rx_bytes/1024,label='DCQCN NIC RX',alpha=.7)
     axs[1].set_ylabel('缓存 KiB')
     axs[2].plot(st.time_us,st.pg_bytes/1024,label='DCQCN Ingress PG')

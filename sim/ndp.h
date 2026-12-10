@@ -161,7 +161,7 @@ class NdpSrc : public PacketSink, public EventSource, public TriggerTarget {
     bool _rtx_timeout_pending;
     const Route* _route;
 
-    int choose_route();
+    virtual int choose_route();
     int next_route();
 
     void pull_packets(NdpPull::seq_t pull_no, NdpPull::seq_t pacer_no);

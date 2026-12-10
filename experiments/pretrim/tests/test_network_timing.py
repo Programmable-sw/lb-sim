@@ -15,7 +15,7 @@ class NetworkTimingTests(unittest.TestCase):
    path=Path(tmp)/'traffic.csv'
    path.write_text('flow,role,communication_group,src,dst,spine,payload_bytes,start_us,qp_wire_pacing_gbps\nprobe,healthy,probe,0,112,1,4086,20,400\n')
    for lb in ('ops','mprdma','reps'):
-    for cc in ('dctcp_variant','nscc'):
+    for cc in ('mprdma_cc','nscc'):
      with self.subTest(lb=lb,cc=cc):
       args=json.loads((BASE/f'tests/fixtures/{lb}.json').read_text())['args']
       args[args.index('--traffic-csv')+1]=str(path)

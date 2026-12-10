@@ -1,37 +1,12 @@
-# HPCC workload CDFs
+# 流大小分布与负载生成
 
-Data copied unchanged from Alibaba HPCC artifact commit
-`9f4be2a9ead8a90e8bf732c66bd758c00e58e5be`:
+[WebSearch](WebSearch.txt) 和 [AliStorage](AliStorage2019.txt) 沿用 [HPCC 的流量分布文件](https://github.com/alibaba-edu/High-Precision-Congestion-Control/tree/9f4be2a9ead8a90e8bf732c66bd758c00e58e5be/traffic_gen)。两列分别为流大小（字节）和累积百分比。
 
-- https://github.com/alibaba-edu/High-Precision-Congestion-Control/blob/9f4be2a9ead8a90e8bf732c66bd758c00e58e5be/traffic_gen/WebSearch_distribution.txt
-- https://github.com/alibaba-edu/High-Precision-Congestion-Control/blob/9f4be2a9ead8a90e8bf732c66bd758c00e58e5be/traffic_gen/AliStorage2019.txt
+| 分布 | 平均大小 | 中位数 | P95 | P99 |
+|---|---:|---:|---:|---:|
+| WebSearch | 1,711,250 B | 73,077 B | 8,571,429 B | 23,333,333 B |
+| AliStorage | 40,870 B | 6,340 B | 93,037 B | 1,293,927 B |
 
-Columns are flow size in bytes and cumulative percentage (0–100).
-The generator follows the model in upstream `traffic_gen.py` and
-`custom_rand.py`: linear inverse-CDF interpolation, independent exponential
-interarrival times per source, uniform non-self destination selection.
-It is a synthetic workload, not a replay of application dependencies or incast.
+每个源按独立指数间隔发起流，均匀选择自身以外的目的，从 CDF 线性插值得到 Payload 字节数。启动负载按每个活跃源的期望 Payload 速率除以 400 Gbit/s 计算。包头、ACK 和重传另占链路带宽。同等字节负载下，AliStorage 的期望流数约为 WebSearch 的 42 倍。
 
-Our Python 3 implementation uses an isolated seeded RNG, retains fractional
-nanoseconds, and includes every arrival within the half-open generation window.
-Upstream truncates intervals to integer ns and discards the current arrival when
-the next interval crosses the window end. RNG call order also differs; this is
-model compatibility, not byte-for-byte reproduction of upstream random traces.
-
-The sampled size becomes htsim payload bytes (minimum 1 byte). Packetization
-remains MTU 4150 B, header 64 B, maximum payload 4086 B, with an exact short tail.
-Load is expected offered payload rate per active source divided by 400 Gbps;
-headers, ACKs and retransmissions add wire traffic. Finite samples need not
-achieve the requested load exactly. Host IDs are 0..hosts-1 on leaf8x16; use all
-128 hosts for whole-fabric studies. Smaller subsets may occupy only one leaf.
-
-| CDF | Mean B | Median B | P95 B | P99 B |
-| --- | ---: | ---: | ---: | ---: |
-| WebSearch | 1,711,250 | 73,077 | 8,571,429 | 23,333,333 |
-| AliStorage2019 | 40,870 | 6,340 | 93,037 | 1,293,927 |
-
-Values integrate/interpolate the supplied continuous CDF, before integer
-rounding. WebSearch has a much heavier long-flow tail. At equal offered byte
-load AliStorage has about 41.87 times as many flows. Its frequent short flows
-make startup/feedback delays more prominent; WebSearch's large flows generate
-more sustained contention. Neither alone guarantees a specific queue depth.
+生成器使用独立随机种子，保留小数纳秒，收录生成窗口左闭右开区间内的到达。它与 HPCC 的流量模型一致，随机调用和时间取整方式不同。128 卡、每 Leaf 16 卡的拓扑中，若只启用连续的一小段 NIC 编号，流量可能全部落在同一 Leaf。

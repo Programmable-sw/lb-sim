@@ -132,7 +132,7 @@ private:
     std::map<uint64_t,QpDeadline> records_;
 };
 
-// Author UEC DCTCP variant, units packets. Not alpha-smoothed standard DCTCP.
+// Author UEC mprdma_cc, units packets. Not alpha-smoothed standard DCTCP.
 class UecDctcpState {
 public:
     UecDctcpState(double initial,double maximum):cwnd_(initial),maximum_(maximum) {}

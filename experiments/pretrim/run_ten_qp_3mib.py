@@ -1,4 +1,4 @@
-"""Frozen DCTCP-v comparison: ten 3MiB QPs, no trim versus ingress rho .25."""
+"""Frozen mprdma_cc comparison: ten 3MiB QPs, no trim versus ingress rho .25."""
 import csv
 import gzip
 import math
@@ -130,7 +130,7 @@ def figures():
             a.axvline(finish,color='gray',ls='--',lw=1)
             a.set_xlim(0,end);a.grid(alpha=.2);a.legend(loc='upper right',ncol=2,fontsize=9)
         title='No Trim' if name=='b0' else 'Ingress-margin ρ='+('0.5' if name=='rho05' else '0.25')
-        fig.suptitle(f'DCTCP-v / {title} — 10QP × 3MiB，同源共享400G\n129μs起NIC消费400→200G；平均FCT={sum(fcts)/10:.2f}μs，全部QP完成={finish:.2f}μs（灰虚线）',fontsize=14)
+        fig.suptitle(f'mprdma_cc / {title} — 10QP × 3MiB，同源共享400G\n129μs起NIC消费400→200G；平均FCT={sum(fcts)/10:.2f}μs，全部QP完成={finish:.2f}μs（灰虚线）',fontsize=14)
         fig.savefig(d/'FIVE_PANELS.png',dpi=160);plt.close(fig)
     pd.DataFrame(results).to_csv(OUT/'RESULTS.csv',index=False)
     pd.DataFrame(qp).sort_values(['flow','scheme']).to_csv(OUT/'PER_QP_FCT.csv',index=False)

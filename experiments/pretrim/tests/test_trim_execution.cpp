@@ -30,6 +30,17 @@ int main() {
  assert(discrete.limit(free/2)==discrete.limit(free)/2);
  assert(BetaSnapshot::from_alpha16(xoff,xoff,196608,false).limit(free)==0);
  assert(BetaSnapshot::from_alpha16(0,8192,196608,true).limit(0)==0);
+ const uint64_t pool=16*1024*1024, reserve=192*1024;
+ for(unsigned divisor : {32u,64u,128u}){
+  const uint64_t needed=reserve+17*pool/(16*divisor);
+  const uint64_t limit=8192+pool/16;
+  auto at=select_pause_alpha(pool,limit,limit-needed,reserve);
+  auto below=select_pause_alpha(pool,limit,limit-needed+1,reserve);
+  assert(at.divisor==divisor && at.within_budget);
+  assert(below.divisor==std::min(2*divisor,128u) && below.within_budget==(divisor<128));
+ }
+ assert(!select_pause_alpha(0,8192,0,reserve).within_budget);
+ assert(!select_pause_alpha(pool,8192,99999,reserve).within_budget);
  TrimExecutionState s;
  unsigned computes=0;
  auto install=[&](){++computes;return uint64_t(100);};

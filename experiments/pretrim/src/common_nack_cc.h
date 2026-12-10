@@ -34,6 +34,7 @@ public:
   while(it!=feedback_.end()&&it->first==psn)it=feedback_.erase(it);
  }
  void loss_timeout(){bytes_=bytes_<=mtu_?mtu_:std::max(mtu_,bytes_-mtu_);}
+ uint64_t mtu() const{return mtu_;}
  uint64_t window_bytes() const{return bytes_;}
  double cwnd() const{return double(bytes_)/mtu_;}
  uint64_t ordinary_decreases()const{return ordinary_;}

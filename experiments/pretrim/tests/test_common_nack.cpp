@@ -6,7 +6,7 @@ int main() {
  using pretrim::hybrid_stage_b_dispatch;
  for(auto proto:{"ops","reps","mprdma"}){
   auto current=hybrid_stage_b_dispatch(true,"healthy",proto,"ecmp","dcqcn",true);
-  assert(current.cc=="dctcp_variant");
+  assert(current.cc=="mprdma_cc");
   auto old=hybrid_stage_b_dispatch(true,"healthy",proto,"ecmp","dcqcn",false);
   assert(old.cc==(std::string(proto)=="ops"?"dcqcn":"fixed"));
   auto bg=hybrid_stage_b_dispatch(true,"background",proto,"ecmp","dcqcn",true);

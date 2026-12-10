@@ -214,7 +214,7 @@ def figures():
             a.axvline(129,color='black',ls=':',lw=1)
             a.axvline(max(fcts),color='gray',ls='--',lw=1)
             a.set_xlim(0,end);a.grid(alpha=.2);a.legend(loc='upper right',ncol=2,fontsize=9)
-        fig.suptitle(f'{TITLES[name]} / DCTCP-v / 4节点A2A：每对1QP×10MiB\nOS1/64NIC，α=1/16；129μs起消费400→200G；平均FCT={np.mean(fcts):.2f}μs，全部完成={max(fcts):.2f}μs',fontsize=14)
+        fig.suptitle(f'{TITLES[name]} / mprdma_cc / 4节点A2A：每对1QP×10MiB\nOS1/64NIC，α=1/16；129μs起消费400→200G；平均FCT={np.mean(fcts):.2f}μs，全部完成={max(fcts):.2f}μs',fontsize=14)
         fig.savefig(d/'FIVE_PANELS.png',dpi=160);plt.close(fig)
         record=dict(scheme=name,mean_fct_us=np.mean(fcts),all_qp_completion_us=max(fcts),
             fabric_pause_link_us=p['fabric_pause_link_us'],nic_pause_link_us=p['nic_last_hop_pause_link_us'],
@@ -266,7 +266,7 @@ def comparison():
     lines = ['# 4节点A2A，每对节点1条有向QP', '',
         '节点0、16、32、56，分属4个Leaf；全互联12QP，每QP10MiB，每源总30MiB，总120MiB；全部0μs启动。',
         '每源同时3QP，不是整个任务只有1QP；沿用seed41的原per-flow ECMP哈希，实际Spine见各组TRAFFIC.csv。',
-        'OS1/64NIC，400G，α_ingress=1/16；DCTCP_variant、ECN出队标记；仅NIC56在129μs起消费400→200G，持续到完成。',
+        'OS1/64NIC，400G，α_ingress=1/16；mprdma_cc、ECN出队标记；仅NIC56在129μs起消费400→200G，持续到完成。',
         '|方案|A2A JCT μs|受阻3流平均FCT μs|健康9流平均FCT μs|健康9流全部完成 μs|Fabric PAUSE link-μs|Trim|重传MiB|',
         '|---|---:|---:|---:|---:|---:|---:|---:|']
     for r, label in zip(rows.to_dict('records'), labels):

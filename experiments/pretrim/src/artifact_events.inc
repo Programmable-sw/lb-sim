@@ -9,7 +9,7 @@ bool artifact_qp(int id)const{
 map<int,unique_ptr<pretrim::ArtifactReps>> artifact_reps;
 map<int,pretrim::ArtifactMp> artifact_mp;
 map<int,unique_ptr<pretrim::ArtifactDctcp>> artifact_dctcp;
-map<int,unique_ptr<pretrim::ArtifactNscc>> artifact_nscc;
+map<int,unique_ptr<pretrim::UetNscc>> artifact_nscc;
 map<int,uint64_t> artifact_random_state;
 map<int,uint32_t> artifact_last_entropy;
 map<int,uint64_t> artifact_base_rtt;
@@ -23,7 +23,7 @@ void artifact_init(int id){
  artifact_random_state[id]=mix64(uint64_t(seed)^uint64_t(id)<<32^0x4152544946414354ULL);
  artifact_base_rtt[id]=pretrim::NETWORK_RTT_PS;
  artifact_reps[id].reset(new pretrim::ArtifactReps(8,pretrim::network_bdp_packets(WIRE),artifact_reps_freeze_ps));
- if(artifact_cc_name=="nscc")artifact_nscc[id].reset(new pretrim::ArtifactNscc(PAYLOAD,pretrim::NETWORK_RTT_PS,pretrim::NETWORK_RATE_GBPS,50));
+ if(artifact_cc_name=="nscc")artifact_nscc[id].reset(new pretrim::UetNscc(WIRE,PAYLOAD,pretrim::NETWORK_RTT_PS,pretrim::NETWORK_RATE_GBPS,pretrim,reps_window_iw_bdp));
  else if(reps_mprdma_window_profile)artifact_dctcp[id].reset(new pretrim::ArtifactDctcp(151,WIRE,4,pretrim::NETWORK_BDP_BYTES*3/2,HEADER_WIRE,reps_window_iw_bdp?pretrim::NETWORK_BDP_BYTES:0));
  else artifact_dctcp[id].reset(new pretrim::ArtifactDctcp(50,PAYLOAD));
  if(reps_mprdma_window_profile)LIGHT_TRACE("window_cc_profile","\"profile\":\"reps-mprdma\",\"flow\":\""+flows[id].name+"\",\"initial_cwnd_bytes\":"+to_string(artifact_cc_window(id))+",\"logical_mtu_bytes\":"+to_string(WIRE)+",\"ai_coefficient\":1,\"ce_decrease_divisor\":4,\"max_window_bytes\":"+to_string(pretrim::NETWORK_BDP_BYTES*3/2)+",\"accounting\":\"wire\",\"fast_recovery\":false");
@@ -58,11 +58,11 @@ void artifact_ack_feedback(shared_ptr<SimPacket>p,const vector<shared_ptr<SimPac
  // One received ACK updates CC once with all newly confirmed bytes and its CE.
  // Supplementary SACK bits do not fabricate independent path echoes.
  if(bytes||echo){
-  if(artifact_cc_name=="nscc")artifact_nscc[id]->ack(bytes,p->ecn,raw,ev.now(),flight);
+  if(artifact_cc_name=="nscc")artifact_nscc[id]->ack(bytes+confirmed.size()*HEADER_WIRE,p->ecn,raw,ev.now(),flight+HEADER_WIRE*(f.outstanding_psns.size()-confirmed.size()));
   else artifact_dctcp[id]->ack(artifact_dctcp[id]->accounted_bytes(bytes,confirmed.size()),p->ecn);
  }
  for(auto&a:confirmed){if(artifact_cc_name=="nscc")artifact_nscc[id]->acked(a->psn);else artifact_dctcp[id]->acked(a->psn);}
- if(echo){
+ if(echo&&p->spine>=0){
   if(qp_protocol(id)=="mprdma")artifact_mp[id].ack(p->entropy,old,artifact_cc_window(id),flight,PAYLOAD);
   if(qp_protocol(id)=="reps")artifact_reps[id]->feedback(p->entropy,p->ecn,ev.now());
  }
@@ -71,12 +71,12 @@ void artifact_ack_feedback(shared_ptr<SimPacket>p,const vector<shared_ptr<SimPac
 void artifact_nack_feedback(shared_ptr<SimPacket>p){
  int id=p->flow;auto&f=flows[id];uint64_t old=artifact_cc_window(id);
  bool current=pretrim::nack_can_retire_attempt(f.outstanding_psns.count(p->psn),p->attempt,latest_retrans_attempt[p->psn]);
- bool accepted=artifact_cc_name=="nscc"?artifact_nscc[id]->nack(p->psn,p->attempt,p->payload,p->pretrim_origin,current,ev.now(),f.outstanding_bytes):artifact_dctcp[id]->nack(p->psn,p->attempt,artifact_dctcp[id]->accounted_bytes(p->payload,1),p->pretrim_origin,current,trim_nack_ecn_only);
+ bool accepted=artifact_cc_name=="nscc"?artifact_nscc[id]->nack(p->psn,p->attempt,p->payload+HEADER_WIRE,p->pretrim_origin,current,ev.now(),f.outstanding_bytes+HEADER_WIRE*f.outstanding_psns.size(),ev.now()-p->tx_time_ps):artifact_dctcp[id]->nack(p->psn,p->attempt,artifact_dctcp[id]->mtu(),p->pretrim_origin,current,trim_nack_ecn_only);
  if(accepted&&p->pretrim_origin&&trim_nack_ecn_only){++trim_nack_exemptions;trim_nack_exempt_decreases+=artifact_cc_window(id)<old;}
- if(accepted&&qp_protocol(id)=="mprdma")artifact_mp[id].nack(p->entropy);
+ if(accepted&&p->spine>=0&&qp_protocol(id)=="mprdma")artifact_mp[id].nack(p->entropy);
  // processNack dispatches PATH_NACK too: it can exit an expired freeze,
  // but cannot insert a good entropy or enter freezing.
- if(accepted&&qp_protocol(id)=="reps")artifact_reps[id]->feedback(p->entropy,true,ev.now());
+ if(accepted&&p->spine>=0&&qp_protocol(id)=="reps")artifact_reps[id]->feedback(p->entropy,true,ev.now());
  // Official freezing is entered by RTO, not by a trim/missing NACK.
  LIGHT_TRACE("artifact_nack_feedback","\"flow\":\""+f.name+"\",\"psn\":"+to_string(p->psn)+",\"attempt\":"+to_string(p->attempt)+",\"pretrim\":"+(p->pretrim_origin?"true":"false")+",\"accepted\":"+(accepted?"true":"false")+",\"old_cwnd_bytes\":"+to_string(old)+",\"new_cwnd_bytes\":"+to_string(artifact_cc_window(id)));
 }
@@ -90,6 +90,8 @@ void artifact_timeout(int id){
 void artifact_emit_summary(){
  if(!artifact_lb_enabled&&!independent_window_cc)return;
  for(size_t id=0;id<flows.size();++id)if(artifact_qp(id)){
+  if(artifact_cc_name=="nscc" && (artifact_nscc[id]->nack_qa() || artifact_nscc[id]->ack_qa()))
+   cout<<"{\"event\":\"nscc_qa_summary\",\"flow_id\":"<<id<<",\"nack_qa\":"<<artifact_nscc[id]->nack_qa()<<",\"ack_qa\":"<<artifact_nscc[id]->ack_qa()<<"}\n";
   LIGHT_TRACE("artifact_qp_summary","\"flow\":\""+flows[id].name+"\",\"cc\":\""+artifact_cc_name+"\",\"cwnd_final_bytes\":"+to_string(artifact_cc_window(id))+",\"reps_cache_reuse\":"+to_string(artifact_reps[id]->reuse)+",\"reps_exploration\":"+to_string(artifact_reps[id]->random)+",\"reps_freeze_entries\":"+to_string(artifact_reps[id]->freeze_entries)+",\"reps_freeze_exits\":"+to_string(artifact_reps[id]->freeze_exits)+",\"mp_echo_accepted\":"+to_string(artifact_mp[id].accepted)+",\"mp_echo_pruned\":"+to_string(artifact_mp[id].pruned));
  }
 }

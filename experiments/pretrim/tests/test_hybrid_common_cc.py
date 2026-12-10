@@ -13,14 +13,14 @@ class HybridCommonCcTest(unittest.TestCase):
    write(p,rows)
    for lb in ('ops','reps','mprdma'):
     a=argparse.Namespace(workload='B3',lb=lb,seed=41,transport='unordered',sender_cap=0,rx_window=128,normal=False,study_end_us=10000,trim_threshold_kib='100')
-    cmd=command(a,p)+['--hybrid-common-cc','dctcp_variant','--window-cc-profile','reps-mprdma','--window-initial-cwnd','bdp','--ecn-bdp-profile','uet','--ecn-scope','all','--dcqcn-pacing','qp']
+    cmd=command(a,p)+['--hybrid-common-cc','mprdma_cc','--window-cc-profile','reps-mprdma','--window-initial-cwnd','bdp','--ecn-bdp-profile','uet','--ecn-scope','all','--dcqcn-pacing','qp']
     cmd[cmd.index('--trace-level')+1]='full'
     r=subprocess.run(cmd,capture_output=True,text=True,timeout=90)
     self.assertEqual(r.returncode,0,r.stderr)
     events=[json.loads(l) for l in r.stdout.splitlines()]
     cfg=[e for e in events if e['event']=='hybrid_qp_config']
     self.assertEqual(len(cfg),6)
-    self.assertEqual({e['cc'] for e in cfg},{'dctcp_variant'})
+    self.assertEqual({e['cc'] for e in cfg},{'mprdma_cc'})
     for e in cfg:self.assertEqual(e['lb'],'ecmp' if e['role']=='background' else lb)
     windows=[e for e in events if e['event']=='window_cc_profile']
     self.assertEqual(len(windows),6)

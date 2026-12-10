@@ -192,7 +192,7 @@ def figures():
             a.axvline(129,color='black',ls=':',lw=1)
             a.axvline(max(fcts),color='gray',ls='--',lw=1)
             a.set_xlim(0,end);a.grid(alpha=.2);a.legend(loc='upper right',ncol=2,fontsize=9)
-        fig.suptitle(f'{TITLES[name]} / DCTCP-v / 单源单QP×30MiB\nOS1/64NIC，α=1/16；129μs起消费400→200G；平均FCT={np.mean(fcts):.2f}μs，全部完成={max(fcts):.2f}μs',fontsize=14)
+        fig.suptitle(f'{TITLES[name]} / mprdma_cc / 单源单QP×30MiB\nOS1/64NIC，α=1/16；129μs起消费400→200G；平均FCT={np.mean(fcts):.2f}μs，全部完成={max(fcts):.2f}μs',fontsize=14)
         fig.savefig(d/'FIVE_PANELS.png',dpi=160);plt.close(fig)
         record=dict(scheme=name,mean_fct_us=np.mean(fcts),all_qp_completion_us=max(fcts),
             fabric_pause_link_us=p['fabric_pause_link_us'],nic_pause_link_us=p['nic_last_hop_pause_link_us'],
@@ -239,7 +239,7 @@ def comparison():
     lines = ['# 单源单QP：No Trim 和 ρ 出口门控对照', '',
         '仅将原同源10QP×3MiB合并为单QP×30MiB，总量不变；使用相同冻结二进制、CC、路径、故障与MMU。',
         'OS1/64NIC，α_ingress=1/16；NIC0→NIC56经Spine0，从0μs启动；129μs起NIC消费400→200G，持续到完成。',
-        'DCTCP_variant，理想PFC观测，ECN出队标记，无背景流。', '',
+        'mprdma_cc，理想PFC观测，ECN出队标记，无背景流。', '',
         '|方案|FCT μs|Fabric PAUSE link-μs|NIC PAUSE link-μs|PG/TX采样峰值 KiB|Trim|重复Trim|重传 MiB|',
         '|---|---:|---:|---:|---:|---:|---:|---:|']
     for r, label in zip(rows.to_dict('records'), labels):

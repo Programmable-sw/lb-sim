@@ -20,7 +20,12 @@ void astra_trace_window(){
    <<",\"message\":"<<astra_trace_message<<",\"cwnd_bytes\":"<<cw<<",\"inflight_bytes\":"<<flight<<"}\n";
  }
 }
+uint64_t astra_fixed_wire=0;
 void astra_trace_tx(shared_ptr<SimPacket>p){
+ if(lb=="fixed"){
+  if(!local_to_leaf(*p)&&p->spine!=0)throw runtime_error("fixed data path changed");
+  astra_fixed_wire+=p->wire;
+ }
  if(astra_trace_message<0||flows[p->flow].name!="astra-"+to_string(astra_trace_message))return;
  cout<<fixed<<setprecision(6)<<"{\"event\":\"straggler_tx\",\"time_us\":"<<timeAsUs(ev.now())
   <<",\"message\":"<<astra_trace_message<<",\"payload_bytes\":"<<p->payload<<",\"wire_bytes\":"<<p->wire
@@ -33,6 +38,22 @@ void astra_snapshot(){
  string owner="leaf"+to_string(leaf_of_nic(astra_observed_nic));
  string port=owner+"-nic"+to_string(astra_observed_nic);
  uint64_t free=mmu_shared_capacity(owner)-mmu_shared_used(owner);
+ if(lb=="fixed"){
+  uint64_t cwnd=0;double rate=0;
+  for(size_t i=0;i<flows.size();++i){
+   if(artifact_qp(i))cwnd+=artifact_cc_window(i);
+   else rate+=dcqcn_mlx_states.at(i)->rate();
+  }
+  auto state=trim_observed.find(port);
+  auto divisor=state!=trim_observed.end()&&state->second.paused?state->second.pause_alpha_divisor:0;
+  if(tail_enabled())divisor=1;
+  const uint64_t active_threshold=divisor?free/divisor:0;
+  cout<<"{\"event\":\"fixed_sender_sample\",\"time_us\":"<<timeAsUs(ev.now())
+      <<",\"wire_bytes\":"<<astra_fixed_wire<<",\"rate_gbps\":"<<rate<<",\"cwnd_bytes\":"<<cwnd
+      <<",\"divisor\":"<<divisor<<",\"active_threshold_bytes\":"<<active_threshold
+      <<",\"egress_shared_bytes\":"<<(tail_enabled()?to_string(tail_egress_shared(owner,port)):"null")
+      <<",\"trims\":"<<trim_count<<"}\n";
+ }
  auto endpoint=endpoints.find(astra_observed_nic);auto paused=data_port_paused.find(port);
  cout<<fixed<<setprecision(6)<<"{\"event\":\"astra_queue_sample\",\"time_us\":"<<timeAsUs(ev.now())
   <<",\"nic\":"<<astra_observed_nic<<",\"egress_bytes\":"<<special_q(port)
@@ -102,8 +123,9 @@ void astra_submit(uint64_t token,int src,int dst,uint64_t bytes,function<void()>
  if(src<0||src>=64||dst<0||dst>=64||src==dst||!bytes)throw runtime_error("invalid RDMA network message");
  if(flows.size()>=astra_capacity)throw runtime_error("RDMA QP history capacity exceeded");
  int id=flows.size();
- add_flow("astra-"+to_string(token),ROLE_HEALTHY,src,dst,ecmp(src,dst),0,ev.now(),400,bytes);
- if(ops_key>=0){
+ add_flow("astra-"+to_string(token),ROLE_HEALTHY,src,dst,leaf_of_nic(src)==leaf_of_nic(dst)?-1:ecmp(src,dst),0,ev.now(),400,bytes,0,ops_key);
+ if(lb=="fixed")flows[id].feedback_spine=0;
+ if(lb=="ops"&&ops_key>=0&&leaf_of_nic(src)!=leaf_of_nic(dst)){
   ops_entropy_states[id].reset(new pretrim::OpsRandomEntropy(seed,ops_key,src,dst));
  }
  AstraMessage m;m.bytes=bytes;m.on_sent=std::move(tx);m.on_received=std::move(rx);

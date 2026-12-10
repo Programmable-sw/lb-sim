@@ -46,7 +46,7 @@ def check_task(t):
     cmd = t['argv']
     assert option(cmd, '--topology-profile') == 'leaf8x16'
     assert option(cmd, '--pause-nics') == '112,113'
-    assert option(cmd, '--hybrid-common-cc') == 'dctcp_variant'
+    assert option(cmd, '--hybrid-common-cc') == 'mprdma_cc'
     assert option(cmd, '--pretrim-flow-control') == 'off'
     assert option(cmd, '--fault-start-us') == '50'
     assert '--trim-adaptive-gamma' not in cmd

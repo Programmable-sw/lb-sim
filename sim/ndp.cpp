@@ -1088,12 +1088,10 @@ NdpSrc::retransmit_packet() {
         case SCATTER_ECMP:
         {
             assert(_paths.size() > 0);
-            const Route* rt = _paths.at(_crt_path);
+            const Route* rt = _paths.at(_route_strategy == SCATTER_RANDOM ? choose_route() : _crt_path);
             p = NdpPacket::newpkt(_flow, *rt, seqno, 0, _mss, true,
                                   _paths.size(), last_packet,_dstaddr);
-            if (_route_strategy == SCATTER_RANDOM) {
-                _crt_path = random() % _paths.size();
-            } else {
+            if (_route_strategy != SCATTER_RANDOM) {
                 _crt_path++;
                 if (_crt_path==_paths.size()){ 
                     permute_paths();
@@ -1131,7 +1129,11 @@ NdpSrc::retransmit_packet() {
 #ifdef DEBUG_PATH_STATS
         _path_counts_rto[p->path_id()]++;
 #endif
-        p->sendOn();
+        // A retransmission can itself be lost at a full receive ring. Keep
+        // this sequence in the timer wheel until the receiver responds.
+        auto* feeder = dynamic_cast<HostQueue*>(p->sendOn());
+        assert(feeder);
+        _sent_times[seqno] = eventlist().now() + feeder->serviceTime(*p);
         _packets_sent++;
         _rtx_packets_sent++;
     }

@@ -33,3 +33,20 @@ class PacketSizeTests(unittest.TestCase):
      self.assertEqual(len(tx),(size+4085)//4086)
      feedback=[e for e in events if e['event']=='artifact_ack_feedback']
      self.assertEqual(sum(e['newly_acked_bytes'] for e in feedback),size)
+
+ def test_rto_deadline_by_switch_mode(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   path=Path(tmp)/'one-packet.csv'
+   path.write_text('flow,role,communication_group,src,dst,spine,payload_bytes,start_us,qp_wire_pacing_gbps\nprobe,healthy,probe,0,112,1,4086,20,400\n')
+   for mode,expected in [('lossless',2000),('lossy',1000)]:
+    for transport in ['unordered','limited-ooo']:
+     with self.subTest(mode=mode,transport=transport):
+      args=json.loads((BASE/'tests/fixtures/reps.json').read_text())['args']
+      for key,value in {'--traffic-csv':str(path),'--rx-mode':'normal','--trim-threshold':'off','--hybrid-qp':'off','--transport-profile':transport}.items():
+       args[args.index(key)+1]=value
+      run=subprocess.run([str(BIN),*args,'--switch-mode',mode],cwd=ROOT,
+                         capture_output=True,text=True,check=True,timeout=60)
+      events=(json.loads(line) for line in run.stdout.splitlines())
+      arms=[e for e in events if e['event'] in ('rto_arm','unordered_rto_arm')]
+      self.assertEqual(len(arms),1)
+      self.assertAlmostEqual(arms[0]['deadline_us']-arms[0]['time_us'],expected)

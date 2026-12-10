@@ -251,10 +251,10 @@ public:
         snd_nxt_ = std::max(snd_nxt_, sequence + 1);
     }
 
-    void note_data_ack(uint64_t delivered_psn, bool ce, uint32_t path,
+    void note_data_ack(uint64_t delivered_psn, bool ce, int path,
                        bool retransmitted,
                        uint64_t cumulative_ack = std::numeric_limits<uint64_t>::max(), bool update_cc = true) {
-        path %= paths_;
+        if(path>=0)path %= paths_;
         const bool slow_path = !retransmitted && highest_delivered_ > delta_ &&
                                delivered_psn + delta_ < highest_delivered_;
         acked_.insert(delivered_psn);
@@ -277,16 +277,15 @@ public:
             recovery_active_ = false;
 
         if (slow_path) {
-            pruned_[path] = true;
+            if(path>=0)pruned_[path] = true;
             if(update_cc)cwnd_ = std::max(1.0, cwnd_ - 1.0);
             return;
         }
         highest_delivered_ = std::max(highest_delivered_, delivered_psn);
-        pruned_[path] = false;
+        if(path>=0)pruned_[path] = false;
         if(update_cc){if (ce) cwnd_ = std::max(1.0, cwnd_ - 0.5);
         else cwnd_ += 1.0 / cwnd_;}
-        ++ack_credit_;
-        ack_clock_.push_back(path);
+        if(path>=0){++ack_credit_;ack_clock_.push_back(path);}
     }
 
     void enter_recovery(uint64_t missing_sequence) {
@@ -330,9 +329,9 @@ public:
         return std::max(0.0, cwnd_ + static_cast<double>(inflate_) - flight);
     }
 
-    bool new_data_allowed(uint64_t outstanding_packets, uint64_t count_cap) const {
+    bool new_data_allowed(uint64_t outstanding_packets, uint64_t count_cap, bool multipath=true) const {
         return outstanding_packets < count_cap && !recovery_active_ &&
-               available_window() >= 1.0 && (snd_nxt_ < 128 || has_credit());
+               available_window() >= 1.0 && (!multipath || snd_nxt_ < 128 || has_credit());
     }
 
     bool consume_credit(uint32_t& path) {

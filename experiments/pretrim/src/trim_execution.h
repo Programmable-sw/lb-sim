@@ -3,7 +3,10 @@
 #include "ingress_margin_threshold.h"
 
 namespace pretrim {
-enum class TrimThresholdPolicy { Fixed, Rho, Ingress, TxMargin, IngressXon, ContinuousBeta, DiscreteBeta };
+enum class TrimThresholdPolicy { Fixed, Rho, Ingress, TxMargin, IngressXon, ContinuousBeta, DiscreteBeta, PauseAlpha, FixedAlpha128, Tail };
+inline bool uses_pause_alpha(TrimThresholdPolicy p) {
+ return p==TrimThresholdPolicy::PauseAlpha || p==TrimThresholdPolicy::FixedAlpha128;
+}
 inline bool uses_snapshot_beta(TrimThresholdPolicy p) {
  return p==TrimThresholdPolicy::ContinuousBeta || p==TrimThresholdPolicy::DiscreteBeta;
 }
@@ -14,6 +17,9 @@ inline const char* trim_policy_name(TrimThresholdPolicy p) {
  if(p==TrimThresholdPolicy::IngressXon)return "ingress-xon";
  if(p==TrimThresholdPolicy::ContinuousBeta)return "beta-continuous";
  if(p==TrimThresholdPolicy::DiscreteBeta)return "beta-discrete";
+ if(p==TrimThresholdPolicy::Tail)return "tail";
+ if(p==TrimThresholdPolicy::FixedAlpha128)return "fixed-1over128";
+ if(p==TrimThresholdPolicy::PauseAlpha)return "pause-alpha";
  return p==TrimThresholdPolicy::Fixed?"fixed":p==TrimThresholdPolicy::Rho?"ingress-rho":p==TrimThresholdPolicy::TxMargin?"tx-margin":"ingress";
 }
 
@@ -52,6 +58,7 @@ struct IngressTrimLatch {
 struct TrimExecutionState {
  bool paused=false;
  IngressTrimLatch ingress_gate;
+ unsigned pause_alpha_divisor=0;
  uint64_t limit=UINT64_MAX,episode=0,sample_time=0;
  // No physical event epoch is consulted: true->true is one observed episode,
  // even if a complete unpause/re-pause occurred between samples.

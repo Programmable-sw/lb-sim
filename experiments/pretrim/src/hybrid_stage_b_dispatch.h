@@ -7,9 +7,9 @@ inline HybridQpConfig hybrid_stage_b_dispatch(bool hybrid, const std::string& ro
  if(hybrid && protocol=="ops") {
   if(role=="background")return {"dcqcn","ecmp","dcqcn"};
   if(role!="healthy" && role!="diagnostic")throw std::invalid_argument("unsupported Hybrid QP role");
-  return {"dcqcn","ops",common_transport?"dctcp_variant":"dcqcn"};
+  return {"dcqcn","ops",common_transport?"mprdma_cc":"dcqcn"};
  }
- auto c=hybrid_qp_dispatch(hybrid,role,protocol,lb,cc);if(common_transport&&hybrid&&role!="background")c.cc="dctcp_variant";return c;
+ auto c=hybrid_qp_dispatch(hybrid,role,protocol,lb,cc);if(common_transport&&hybrid&&role!="background")c.cc="mprdma_cc";return c;
 }
 }
 #endif

@@ -64,7 +64,7 @@ def report(rows):
     write_csv(OUT / 'ABSOLUTE_RESULTS.csv', rows)
     by = {(r['consume_gbps'], r['pause_duration_us'], r['strategy']): r for r in rows}
     lines = ['# Victim：100/200G消费受限，No Trim与ρ=0.25对照', '',
-             '128 NIC / 8 Leaf / 8 Spine，受限NIC112/113；OPS，seed41，统一dctcp_variant，出队ECN。',
+             '128 NIC / 8 Leaf / 8 Spine，受限NIC112/113；OPS，seed41，统一mprdma_cc，出队ECN。',
              '消费受限自50us开始，持续50/100/200us后恢复400G。除消费速率外，保持上一批负载、网络及协议参数。',
              'ρ=0.25为Ingress-margin水线：K=floor[0.25×max(0,min_i(XOFF_i−I_i))/(1+1/8)]，不加q_j，且只对实际NIC PAUSE出口启用。',
              '复用同构建200G的6点；新增100G的6点。已验证%d/12点。' % len(rows), '']

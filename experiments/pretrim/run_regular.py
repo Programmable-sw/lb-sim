@@ -17,7 +17,7 @@ def apply_cc_profile(cmd, profile):
  options={cmd[i]:cmd[i+1] for i in range(len(cmd)-1) if cmd[i].startswith('--')}
  pure_dctcp=(options.get('--protocol') in ('reps','mprdma','ops')
              and options.get('--lb-implementation')=='artifact'
-             and options.get('--a2a-cc')=='dctcp_variant'
+             and options.get('--a2a-cc')=='mprdma_cc'
              and options.get('--hybrid-qp')=='off')
  # The simulator derives packet-rounded thresholds from its network BDP.
 
@@ -45,7 +45,7 @@ def command(a,path):
  pauses='112,113'if a.workload in('B3','W3-2')else'112,113,114,115'if a.workload=='W3-4'else'112'
  return [str(BIN),'--topology-profile','leaf8x16','--scenario','v5_a2a_probe',
   '--seed',str(a.seed),'--protocol',proto,'--cc','dcqcn','--lb','ecmp',
-  '--lb-implementation',implementation,'--a2a-cc',getattr(a,'a2a_cc','dctcp_variant'),
+  '--lb-implementation',implementation,'--a2a-cc',getattr(a,'a2a_cc','mprdma_cc'),
   '--reps-freeze-us',str(getattr(a,'reps_freeze_us',10000)),
   '--hybrid-qp','on'if a.workload=='B3'else'off','--hybrid-observation','on'if a.workload=='B3'else'off',
   '--transport-profile',a.transport,'--sender-window-psn',str(a.sender_cap),'--rx-window-psn',str(a.rx_window),
@@ -87,7 +87,7 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--workload',choices=['B3','W1','W2','W3-2','W3-4','WebSearch','AliStorage2019'],default='B3')
  p.add_argument('--dcqcn-profile',choices=['dcqcn','legacy-fixed','historical'],default='dcqcn',help='DCQCN (default): selected NVIDIA-style CC: 30 us, AI/HAI20/50 Mbps, CNP1/decrease4 us, 250/1500 KiB ECN, pmax=1; legacy-fixed: corrected comparison CC at historical 800/3200 KiB; historical: old runner configuration')
  p.add_argument('--lb',choices=['ops','ecmp','mprdma','reps'],default=None);p.add_argument('--trim-threshold',dest='trim_threshold_kib',type=waterline,default='100',help='PAUSE-gated Leaf egress waterline in KiB (default: 100); off disables trimming, 0 trims every eligible full packet');p.add_argument('--seed',type=int,default=41)
- p.add_argument('--lb-implementation',choices=['legacy','artifact'],default='artifact');p.add_argument('--a2a-cc',choices=['dctcp_variant','nscc'],default='dctcp_variant');p.add_argument('--reps-freeze-us',type=float,default=10000)
+ p.add_argument('--lb-implementation',choices=['legacy','artifact'],default='artifact');p.add_argument('--a2a-cc',choices=['mprdma_cc','nscc'],default='mprdma_cc');p.add_argument('--reps-freeze-us',type=float,default=10000)
  p.add_argument('--pretrim-flow-control',choices=['off','on'],default='off',help='Temporary per-source/destination PRETRIM backpressure gate')
  p.add_argument('--normal',action='store_true');p.add_argument('--transport',choices=['unordered','limited-ooo'],default='unordered');p.add_argument('--sender-cap',type=int,default=0);p.add_argument('--rx-window',type=int,default=128)
  p.add_argument('--load',type=float,default=.3);p.add_argument('--hosts',type=int,default=128);p.add_argument('--duration-us',type=float,default=1000);p.add_argument('--start-us',type=float,default=100);p.add_argument('--study-end-us',type=float,default=20000)

@@ -76,7 +76,7 @@ int main(int argc,char**argv){
  try {
   std::map<std::string,std::string> opts;
   for(int i=1;i<argc;i+=2){if(i+1==argc)throw std::runtime_error("missing value for "+std::string(argv[i]));opts[argv[i]]=argv[i+1];}
-  const std::set<std::string> known={"--ranks","--rank-map","--workload","--system","--memory","--lb","--max-messages","--end-us","--comm-groups","--fault-nic","--consume-gbps","--fault-start-us","--fault-duration-us","--observe-nic","--observe-until-us"};
+  const std::set<std::string> known={"--ranks","--rank-map","--workload","--system","--memory","--cc","--lb","--max-messages","--end-us","--comm-groups","--fault-nic","--consume-gbps","--fault-start-us","--fault-duration-us","--observe-nic","--observe-until-us"};
   const std::set<std::string> trim_opts={"--trim-policy","--trim-threshold","--trim-ingress-rho","--trim-ingress-margin-kib","--trim-execution-model","--trim-pfc-poll-us","--trim-pfc-read-delay-us","--trim-gated-ecn","--trim-nack-ecn-only","--trace-message"};
   for(auto& kv:opts)if(!known.count(kv.first)&&!trim_opts.count(kv.first)&&kv.first!="--message-scheduling")throw std::runtime_error("unknown option "+kv.first);
   astra_rdma::BackendConfig c;
@@ -109,6 +109,7 @@ int main(int argc,char**argv){
   if(opts.count("--fault-duration-us"))c.fault_duration_us=std::stoull(opts.at("--fault-duration-us"));
   if(opts.count("--observe-nic"))c.observe_nic=std::stoi(opts.at("--observe-nic"));
   if(opts.count("--observe-until-us"))c.observe_until_us=std::stoull(opts.at("--observe-until-us"));
+  if(opts.count("--cc"))c.cc=opts.at("--cc");
   if(opts.count("--lb"))c.lb=opts.at("--lb");
   if(opts.count("--max-messages"))c.max_messages=std::stoull(opts.at("--max-messages"));
   if(c.max_messages==0||c.max_messages>8192)throw std::runtime_error("max-messages must be 1..8192");
@@ -126,7 +127,7 @@ int main(int argc,char**argv){
    <<",\"consume_gbps\":"<<c.consume_gbps<<",\"fault_start_us\":"<<c.fault_start_us
    <<",\"fault_duration_us\":"<<c.fault_duration_us<<",\"observe_nic\":"<<c.observe_nic
    <<",\"queue_sample_until_us\":"<<c.observe_until_us
-   <<",\"actual_cc\":\""<<(c.lb=="ecmp"?"dcqcn":"dctcp_variant")<<"\",\"fabric_pfc\":true,\"trim\":"<<(c.trim_policy!="off"?"true":"false")
+   <<",\"actual_cc\":\""<<c.effective_cc()<<"\",\"fabric_pfc\":true,\"trim\":"<<(c.trim_policy!="off"?"true":"false")
    <<",\"trim_policy\":\""<<c.trim_policy<<"\",\"trim_execution\":\""<<c.trim_execution
    <<"\",\"trim_rho\":"<<c.trim_rho<<",\"trim_threshold_bytes\":"<<c.trim_threshold_bytes
    <<",\"trim_margin_bytes\":"<<c.effective_trim_margin_bytes()<<",\"trim_poll_us\":"<<c.trim_poll_us

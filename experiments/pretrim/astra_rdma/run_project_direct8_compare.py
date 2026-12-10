@@ -80,7 +80,7 @@ def report(results):
  write_csv(OUT/'PAIR_DELTAS.csv',delta)
  lines=['# Direct8跨项目实测','',
   '主项目使用DirectSchedule接收驱动复刻；合并项目使用原生Chakra/ASTRA Direct8。两者不是严格8条ACK未完成并发。',
-  '64卡OS1；OPS/DCTCP-v；每消息1MiB；NIC56在50–1050μs消费200G。Ingress余量192KiB、ideal。',
+  '64卡OS1；OPS/mprdma_cc；每消息1MiB；NIC56在50–1050μs消费200G。Ingress余量192KiB、ideal。',
   '双组为偶数NIC与奇数NIC，均匀跨Leaf；组0含NIC56。JCT统一按首消息提交至最后host交付，不混用ASTRA rank回调。',
   '', '|组数|入口|策略|组|JCT μs|有效吞吐 Gbps|Fabric PAUSE link-μs|Trim|重传MiB|',
   '|---|---|---|---|---|---|---|---|---|']

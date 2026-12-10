@@ -64,8 +64,9 @@
   auto old=unordered_last_tx.find(p->psn);
   if(old!=unordered_last_tx.end()&&old->second->attempt>p->attempt)return;
   unordered_last_tx[p->psn]=make_shared<SimPacket>(*p);
-  unordered_timers[p->flow].sent(p->psn,p->attempt,ev.now(),ev.now()+us(1000));
-  LIGHT_TRACE("unordered_rto_arm","\"psn\":"+to_string(p->psn)+",\"attempt\":"+to_string(p->attempt)+",\"deadline_us\":"+to_string(timeAsUs(ev.now()+us(1000))));
+  const auto deadline=ev.now()+us(transport_rto_us());
+  unordered_timers[p->flow].sent(p->psn,p->attempt,ev.now(),deadline);
+  LIGHT_TRACE("unordered_rto_arm","\"psn\":"+to_string(p->psn)+",\"attempt\":"+to_string(p->attempt)+",\"deadline_us\":"+to_string(timeAsUs(deadline)));
   unordered_schedule_timer(p->flow);
  }
  void unordered_refresh_nack(shared_ptr<SimPacket>p){
@@ -117,7 +118,7 @@
    confirmed.push_back(a);
   }
   LIGHT_TRACE("unordered_sack_arrive","\"flow\":\""+f.name+"\",\"cumulative_ack\":"+to_string(p->cumulative_ack)+",\"sack_base\":"+to_string(p->sack_base)+",\"sack_mask\":"+to_string(p->sack_mask)+",\"new_confirmations\":"+to_string(confirmed.size()));
-  if(dcqcn_reps(p->flow))dcqcn_reps_feedback(p);
+  if(p->spine>=0&&dcqcn_reps(p->flow))dcqcn_reps_feedback(p);
   if(artifact_qp(p->flow))artifact_ack_feedback(p,confirmed);
   for(auto&a:confirmed){if(common_cc(p->flow)){
  auto&cc=*common_cc_states[p->flow];uint64_t before=cc.window_bytes();cc.ack(a->payload,a->ecn);cc.acked(a->psn);
@@ -133,7 +134,7 @@
     if(mp.recovery_active()){uint64_t seq;if(mp.next_retransmission(seq)){auto it=original_packets.find(make_pair(p->flow,seq));if(it!=original_packets.end())request_retransmit(it->second,"mprdma_ack_clock_recovery");}}
     if(f.next_packet<f.packets)schedule(ev.now(),[this,&f](){send_next(&f,0);});
    }else if(qp_protocol(p->flow)=="reps"){
-    if(common_cc(p->flow))reps_states[p->flow]->note_data_ack(p->spine,p->ecn,(uint64_t)timeAsUs(ev.now()));else unordered_reps_ack(p);
+    if(common_cc(p->flow)){if(p->spine>=0)reps_states[p->flow]->note_data_ack(p->spine,p->ecn,(uint64_t)timeAsUs(ev.now()));}else unordered_reps_ack(p);
     if(f.next_packet<f.packets)schedule(ev.now(),[this,&f](){send_next(&f,0);});
    }
   }
@@ -152,12 +153,12 @@
  }
  void unordered_reps_ack(shared_ptr<SimPacket>p){
   auto&cc=*unordered_reps_cc[p->flow];double before=cc.cwnd();cc.ack(1,p->ecn);
-  reps_states[p->flow]->note_data_ack(p->spine,p->ecn,(uint64_t)timeAsUs(ev.now()));
+  if(p->spine>=0)reps_states[p->flow]->note_data_ack(p->spine,p->ecn,(uint64_t)timeAsUs(ev.now()));
   LIGHT_TRACE("unordered_reps_cc","\"flow\":\""+flows[p->flow].name+"\",\"old_cwnd\":"+to_string(before)+",\"new_cwnd\":"+to_string(cc.cwnd())+",\"ce\":"+(p->ecn?"true":"false"));
  }
  void emit_unordered_summary(){
   artifact_emit_summary();
   if(!unordered_enabled)return;uint64_t timers=0;
   for(auto&t:unordered_timers)timers+=t.second.size();
-  LIGHT_TRACE("unordered_summary","\"receive_range_psn\":16384,\"sack_bits\":64,\"nic_send_descriptors\":16384,\"descriptor_peak\":"+to_string(unordered_descriptor_peak)+",\"descriptor_blocks\":"+to_string(unordered_descriptor_blocks)+",\"timer_records_final\":"+to_string(timers)+",\"last_tx_records_final\":"+to_string(unordered_last_tx.size())+",\"rto_us\":1000,\"application_requires_host_consume\":true");
+  LIGHT_TRACE("unordered_summary","\"receive_range_psn\":16384,\"sack_bits\":64,\"nic_send_descriptors\":16384,\"descriptor_peak\":"+to_string(unordered_descriptor_peak)+",\"descriptor_blocks\":"+to_string(unordered_descriptor_blocks)+",\"timer_records_final\":"+to_string(timers)+",\"last_tx_records_final\":"+to_string(unordered_last_tx.size())+",\"rto_us\":"+to_string(transport_rto_us())+",\"application_requires_host_consume\":true");
  }

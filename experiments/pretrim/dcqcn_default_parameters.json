@@ -16,7 +16,7 @@
     "--dcqcn-min-dec-percent": "88",
     "--dcqcn-first-cnp-initialize": "off",
     "--dcqcn-clamp-target": "off",
-    "--dcqcn-initial-rate-gbps": "20",
+    "--dcqcn-initial-rate-gbps": "30",
     "--leaf-ecn-kmin-kib": "250",
     "--leaf-ecn-kmax-kib": "1500",
     "--spine-ecn-kmin-kib": "250",

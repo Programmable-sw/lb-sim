@@ -28,5 +28,4 @@ __pycache__/
 /.local-archive/
 
 # Historical planning notes; already tracked documents remain tracked.
-/docs/superpowers/plans/
-/docs/superpowers/specs/
+/docs/

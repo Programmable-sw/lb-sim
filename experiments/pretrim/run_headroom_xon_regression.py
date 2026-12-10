@@ -67,7 +67,7 @@ def main():
         m.save(d/'EQUIVALENCE.json',dict(exact_flows_summary_budget_pause_paths=True))
         print('VERIFIED',cc,flush=True)
     import plot_ten_qp_cc_three_metrics as plot
-    plot.CASES=[('DCQCN · Headroom释放修正',OUT/'dcqcn'),('DCTCP_variant · Headroom释放修正',OUT/'dctcp')]
+    plot.CASES=[('DCQCN · Headroom释放修正',OUT/'dcqcn'),('mprdma_cc · Headroom释放修正',OUT/'dctcp')]
     sys.argv=[sys.argv[0],'--xon','--end-us','729']
     plot.main()
     m.save(OUT/'STATUS.json',dict(complete=True,cases=2,observer_equivalence_runs=2))

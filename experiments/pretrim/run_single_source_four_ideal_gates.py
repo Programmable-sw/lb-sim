@@ -213,7 +213,7 @@ def figures():
             a.axvline(129,color='black',ls=':',lw=1)
             a.axvline(max(fcts),color='gray',ls='--',lw=1)
             a.set_xlim(0,end);a.grid(alpha=.2);a.legend(loc='upper right',ncol=2,fontsize=9)
-        fig.suptitle(f'{TITLES[name]} / DCTCP-v / 同源10QP×3MiB\nOS1/64NIC，α=1/16；129μs起消费400→200G；平均FCT={np.mean(fcts):.2f}μs，全部完成={max(fcts):.2f}μs',fontsize=14)
+        fig.suptitle(f'{TITLES[name]} / mprdma_cc / 同源10QP×3MiB\nOS1/64NIC，α=1/16；129μs起消费400→200G；平均FCT={np.mean(fcts):.2f}μs，全部完成={max(fcts):.2f}μs',fontsize=14)
         fig.savefig(d/'FIVE_PANELS.png',dpi=160);plt.close(fig)
         record=dict(scheme=name,mean_fct_us=np.mean(fcts),all_qp_completion_us=max(fcts),
             fabric_pause_link_us=p['fabric_pause_link_us'],nic_pause_link_us=p['nic_last_hop_pause_link_us'],
@@ -259,7 +259,7 @@ def comparison():
     fig.savefig(OUT/'CONTROLS_OVERVIEW.png', dpi=160); plt.close(fig)
     lines = ['# 单源No Trim 和 ρ 出口门控对照', '',
         'OS1/64NIC，α_ingress=1/16；NIC0→NIC56经Spine0，10QP从0μs同时启动，3MiB/QP，总30MiB。',
-        'DCTCP_variant、ECN出队标记、原有可靠恢复；129μs起NIC消费400→200Gbps，持续至完成。无背景流。',
+        'mprdma_cc、ECN出队标记、原有可靠恢复；129μs起NIC消费400→200Gbps，持续至完成。无背景流。',
         '|方案|平均FCT μs|全部QP完成 μs|Fabric PAUSE link-μs|Trim|重复Trim|重传 MiB|解除TX暂停后Trim|',
         '|---|---:|---:|---:|---:|---:|---:|---:|']
     for r, label in zip(rows.to_dict('records'), labels):

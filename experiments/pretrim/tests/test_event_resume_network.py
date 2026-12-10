@@ -10,7 +10,7 @@ class EventResumeNetwork(unittest.TestCase):
    traffic=Path(tmp)/'traffic.csv';text=(BASE/'tests/fixtures/reliability.csv').read_text()
    text+=f'same-leaf-R,background,micro,114,112,{ecmp(13,114,112)},1048576,20,100\n';traffic.write_text(text)
    c[c.index('--traffic-csv')+1]=str(traffic)
-   c+=['--lb-implementation','artifact','--a2a-cc','dctcp_variant','--pretrim-flow-control','on','--pretrim-fc-event-resume',mode]
+   c+=['--lb-implementation','artifact','--a2a-cc','mprdma_cc','--pretrim-flow-control','on','--pretrim-fc-event-resume',mode]
    if fault:c+=['--unordered-test-fault',fault]
    p=subprocess.run([str(BIN)]+c,cwd=ROOT,capture_output=True,text=True,timeout=120)
   self.assertEqual(p.returncode,0,p.stderr);events=[json.loads(l)for l in p.stdout.splitlines()]

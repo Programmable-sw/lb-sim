@@ -9,6 +9,7 @@ class SelectedDefault(unittest.TestCase):
   a=apply_cc_profile(args,'dcqcn');d=dict(zip(a[::2],a[1::2]))
   self.assertEqual(d['--dcqcn-min-dec-percent'],'88')
   self.assertEqual(d['--dcqcn-model'],'dcqcn')
+  self.assertEqual(d['--dcqcn-initial-rate-gbps'],'30')
   self.assertEqual(d['--leaf-ecn-kmin-kib'],'250');self.assertEqual(d['--spine-ecn-kmax-kib'],'1500')
   self.assertEqual(d['--dcqcn-hai-gbps'],'0.05');self.assertEqual(d['--dcqcn-recovery-us'],'30')
  def test_default_and_alpha_settlement(self):
@@ -17,7 +18,7 @@ class SelectedDefault(unittest.TestCase):
 #include <cassert>
 #include <cmath>
 int main(){auto c=pretrim::DcqcnMlxConfig::selected_default();
-assert(c.initial_alpha()==1 && !c.first_cnp_initialize && c.initial_gbps==20);
+assert(c.initial_alpha()==1 && !c.first_cnp_initialize && c.initial_gbps==30);
 assert(c.g==1./256 && c.alpha_us==1 && c.cnp_us==1 && c.decrease_us==4);
 assert(c.recovery_us==30 && c.ai_gbps==.02 && c.hai_gbps==.05);
 assert(c.fast_cycles==1 && c.min_dec_percent==88 && c.byte_reset==2097088);

@@ -67,7 +67,7 @@ def main():
             if p.is_file() and m.sha(p)!=m.sha(before):changes[p.name]=''.join(difflib.unified_diff(before.read_text().splitlines(True),p.read_text().splitlines(True)))
         assert set(changes)=={'single_flow_observer.inc'}
         m.save(OUT/'BUILD.json',dict(command=cmd,binary_sha256=m.sha(binary),observer_only_changes=changes))
-    m.save(OUT/'FROZEN.json',dict(qps=10,src=0,dst=56,spine=0,start_us=0,bytes_per_qp=128*1048576,shared_physical_link_gbps=400,per_qp_pacing_ceiling_gbps=400,cc='dctcp_variant',fault_us=129,consume_gbps=200,restore_scheduled_us=200129,study_end_us=100000,reference=str(OLD)))
+    m.save(OUT/'FROZEN.json',dict(qps=10,src=0,dst=56,spine=0,start_us=0,bytes_per_qp=128*1048576,shared_physical_link_gbps=400,per_qp_pacing_ceiling_gbps=400,cc='mprdma_cc',fault_us=129,consume_gbps=200,restore_scheduled_us=200129,study_end_us=100000,reference=str(OLD)))
     a=run('main',True);b=run('observer-off',False)
     for k in ('summary','budget_status','pause_summary','unordered_summary'):
         assert {x:y for x,y in a['checks'][k].items() if x!='group'}=={x:y for x,y in b['checks'][k].items() if x!='group'},k

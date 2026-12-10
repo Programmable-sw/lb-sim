@@ -21,7 +21,7 @@ class ArtifactNetworkTests(unittest.TestCase):
     with self.subTest(protocol=proto,fault=fault):
      fixture=json.loads((BASE/'tests/fixtures'/f'{proto}.json').read_text())
      cmd=[str(BIN)]+fixture['args'];cmd[cmd.index('--traffic-csv')+1]=str(BASE/'tests/fixtures/reliability.csv')
-     cmd+=['--lb-implementation','artifact','--a2a-cc','dctcp_variant','--trim-threshold','off','--rx-mode','normal','--unordered-test-fault',fault]
+     cmd+=['--lb-implementation','artifact','--a2a-cc','mprdma_cc','--trim-threshold','off','--rx-mode','normal','--unordered-test-fault',fault]
      p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,timeout=120)
      self.assertEqual(p.returncode,0,p.stderr)
      events=[json.loads(x)for x in p.stdout.splitlines()]
@@ -33,7 +33,7 @@ class ArtifactNetworkTests(unittest.TestCase):
       self.assertTrue(any(x['event']=='artifact_reps_freezing'and x['entered']for x in events))
  def test_real_feedback_and_delivery(self):
   for proto in ('ops','mprdma','reps'):
-   for cc in ('dctcp_variant','nscc'):
+   for cc in ('mprdma_cc','nscc'):
     with self.subTest(protocol=proto,cc=cc):
      fixture=json.loads((BASE/'tests/fixtures'/f'{proto}.json').read_text())
      cmd=[str(BIN)]+fixture['args'];cmd[cmd.index('--traffic-csv')+1]=str(BASE/'tests/fixtures/reliability.csv')

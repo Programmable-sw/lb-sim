@@ -1,141 +1,116 @@
-# PFC 扩散与 Event-driven Trimming 仿真
+# PFC 扩散与事件驱动裁剪仿真
 
-基于 htsim，研究接收端消费受限时，Leaf Event-driven Trimming 能否限制 PFC 向上游扩散、改善 Victim 通信，并量化受阻通信的裁剪与可靠恢复代价。
+当接收 NIC 的 host 消费变慢，NIC 会用 PFC 暂停最后一跳。如果目的 Leaf 的入口也开始反压 Spine，会出现 HoL Blocking 现象产生 Victim flow。本 htsim 项目研究 Leaf 通过裁剪发往慢 NIC 的新包来保护健康通信的效果，以及观测受阻流代价和网络控制开销。
 
-## 常规 B3 模型配置
+## 模型配置
 
-- **网络**：128 NIC、8 Leaf、8 Spine，400 Gbit/s；链路传播 1 μs，额外交换流水线 0 ns。
-- **包长**：MTU 4150 B，逻辑头 64 B，最大 Payload 4086 B；末包按实际长度计账。
-- **交换机**：每台 20 MiB Buffer，含每物理端口 128 KiB headroom；动态 PFC `XOFF = 8192 B + shared_free / 8`，XOFF–XON 滞回 32 KiB（受 XON 下限约束）。
-- **ECN**：常规 DCQCN 配置为 Kmin/Kmax 250/1500 KiB、Pmax=1；真实出队后按剩余数据队列概率标记，保留上游 CE。
-- **端侧**：有限 NIC RX 与控制处理资源，真实 host 消费和 PFC；Unordered 接收、16K PSN 追踪、64-bit SACK、选择性重传及 pacing。
-- **Hybrid 路由**：当前 A2A 主要使用 OPS、也可用 MP-RDMA 或 REPS，默认 CC 为 `dctcp_variant`，也可用`dcqcn`；背景长短流使用 per-flow ECMP/DCQCN。OPS 为每包随机 entropy 后哈希选路。
+| 项目 | 配置 |
+|---|---|
+| 拓扑 | 混合流量实验用 128 NIC、8 Leaf、8 Spine。双组集合通信用 64 NIC、8 Leaf、8 Spine，每 Leaf 8 卡，1:1 无超售。链路均为 400 Gbit/s，传播时延 1 μs，额外交换流水线时延 0 ns。 |
+| 包与缓存 | MTU 4150 B，头部 64 B，每包最多 4086 B Payload，末包按实际长度计。每台交换机 20 MiB 缓存，每物理端口预留 128 KiB headroom。 |
+| 动态 PFC | 入口优先级组（PG）的 XOFF 为 8192 B 加上剩余共享缓存乘以入口系数。仿真默认用 1/16。XON 比 XOFF 低 32 KiB。 |
+| ECN 标记 | Leaf 和 Spine 在数据包出队后按剩余队列深度做概率标记，保留上游 CE。主实验的 Pmax 为 1。 |
+| 主实验选路与 ECN | 32+32 A2A 默认 OPS 逐包喷洒；单源 10 QP 的数据、重传和反馈共用 Spine0。三种 CC 共用跨 Leaf 的出队 ECN 水线，Kmin/Kmax 为 87,150/336,150 B（约 0.2/0.8 BDP），Pmax 为 1。 |
+| 端侧 CC | 可选 DCQCN 、mprdma_cc（类似 LDCP）、UET NSCC。mprdma_cc、NSCC 的初窗均为 1 BDP。DCQCN 每 QP 默认初速为 30 Gbit/s，增速周期为 30 μs。 |
+| 可靠传输 | 有限 NIC RX、host 消费、乱序接收、16K PSN 跟踪、64 位 SACK 和选择性重传。无损模式的 RTO 为 2 ms，从源 NIC 实际起发开始计时。 |
 
-## Trimming 方案
+## 裁剪水线
 
-Leaf 在完整数据包准入前做决定。固定和自适应出口水线比较预计入队后的 TX 占用。Ingress 根据向该出口供包的入口 PG 深度开启，观察到出口背压结束即撤销裁剪。
+`off` 为 No Trim。`smart` 在观测到出口被下游 PFC 暂停时，用同优先级入口 PG 的最小 XOFF 余量扣除 192 KiB，结合出口已有积压选一次系数（1/128 开始的 2 的幂次）。新包预计入队深度超过「系数 × 当前空闲共享池」时裁剪，出口恢复时关闭。PFC 每 1 μs 采样，读取延迟 1 μs。[计算公式](experiments/pretrim/studies/snapshot_beta/PAUSE_ALPHA_MAPPING.md)
 
-裁剪时保留 64 B Header，经控制队列送达接收 NIC，触发 NACK 与选择性重传。已入队的完整包继续按原调度出队。DCTCP-v 对有效 NACK 按被确认缺失的 Payload 字节数降窗，最低为一个 MTU。
+裁剪 Header 触发可靠重传。mprdma_cc 每个有效 NACK 减 1 MTU；DCQCN 仅在 QP 选路为 ECMP 时对有效 NACK 执行速率减半，与 CNP 共用 4 µs 降速间隔；NSCC 先判断 Quick Adapt，再按其反馈规则处理窗口。
 
-## 负载与观测
+## 实验与结果
 
-常规 B3 包含两组 A2A、背景长流及周期突发短流，共 658 QP、约 235 MiB Payload。默认 NIC112/113 在 50–250 μs 停止 host 消费，由真实 RX 占用触发 PFC。
-
-| 通信 | 组成 | 指标 |
-|---|---|---|
-| A2A-A | 18 NIC、306 QP，包含受阻 NIC112/113 | 完整 JCT |
-| A2A-B | 16 个健康 NIC、240 QP | 完整 JCT |
-| Victim | 发往同 Leaf 健康 NIC 的长短流 | 长、短流分别计算平均 FCT |
-| Blocked | 发往受阻 NIC 的长短流 | 长、短流分别计算平均 FCT |
-
-同时记录 Fabric PFC 暂停、裁剪、重传和 RTO，核对可靠交付、缓存守恒与最终排空。
-
-# 实验运行
-
-在仓库根目录执行。需要 Python 3、g++、make；绘图依赖 numpy、pandas、matplotlib、tabulate。较早的专题实验使用本地 `results/` 中的冻结构建和输入。
-
-## 主方案 · 1 μs 快照驱动的动态出口水线
-
-64 NIC、OS1、400 Gbit/s，OPS / DCTCP-v。Leaf 每 1 μs 采集入口 PG 占用、动态 XOFF 和出口 PFC，1 μs 后拿到该批读数。观测到 PAUSE 即在对应出口启用水线 `K = floor(β × 当前剩余 shared buffer)`，观测到恢复即关闭。β 由最近一批入口余量计算，支持连续值及 4 bit 向下量化。
+在仓库根目录运行。以下命令使用 seed 41、400 Gbit/s 链路和 100 Gbit/s 的慢 NIC；每个实验把逐方案 JSON 和汇总 `metrics.csv` 写入自己的目录。绘图需要 Python 3 和 Matplotlib。
 
 ```bash
-make -C experiments/pretrim/studies/snapshot_beta -j4
-python3 experiments/pretrim/studies/snapshot_beta/replay.py linear-sync8-2qp beta-discrete 200 41
+study=experiments/pretrim/studies/snapshot_beta
+out=experiments/pretrim/results/fixed128-suite-seed41
+make -C "$study" -j4
+make -C "$study" ndp -j4
 ```
 
-实验包括 Strict8（1 QP/对）、Linear-sync16（1 QP/对）、Linear-sync8（2 QP/对），同时保留 No Trim、Egress、Ingress、Ingress-XON 四组对照。[实验参数与 β 推导](experiments/pretrim/studies/snapshot_beta/README.md) · [三种调度对照结果](experiments/pretrim/studies/snapshot_beta/comparison.csv)
+| 对照方案 | 交换机和端侧行为 |
+|---|---|
+| `off` · No Trim | ECN、PFC 和端侧可靠恢复；交换机关闭裁剪。随实验选用表中的端侧 CC。 |
+| `tail` · Tail trimming | 所有交换机数据出口配置 αₑ=1。新包会使出口 Shared 占用超过准入后的剩余 Shared 时，以裁剪代替尾丢；触发条件与下游 PAUSE 独立。 |
+| `fixed` · 固定系数裁剪 | Leaf 检测到下游 PFC 暂停后，预计出口队深超过当前空闲共享池的 1/128 即裁剪。采样、读取延迟及退出条件与自适应方案相同。 |
+| `smart` · 事件驱动裁剪 | Leaf 观测到目的 NIC 的 PAUSE 后，按入口余量选出口系数，恢复后撤销。与前两项共用同一 CC、MMU、PFC 和负载。 |
+| `ndp` · 原生 NDP | 交换机的数据队列 8 个 MTU，超额裁剪，优先转发包头。接收端收到完整包回 ACK，收到裁剪头回 NACK 请求重传，再用 PULL 告诉源端何时可以继续发包。 |
 
-## 旧版 Victim 与 Permutation 实验
+NDP 单独运行整套传输协议。每张 NIC 为所有入流共享一个 PULL 调度器，按 396 Gbit/s 的节奏发放发送许可；慢 NIC 的 host 仍按实验设定的速率取走数据。接收缓存满时会拒收完整包。NDP 不启用 PFC，所以 Fabric PAUSE 一栏留空，PULL 和拒收次数单列。
 
-以下实验保留原冻结配置。较早批次之后调整了 XON 触发和 ECN 出队标记，旧 case 的部分现象及定量结果需在统一模型下复核；其中 `dequeue-ecn` 批次已采用出队标记，但不能据此认为也包含后续 XON 修正。
+### demo1 · 单源 10 QP 的吞吐和队列
 
-### ρ 自适应水线与固定水线 Victim 对照
+NIC0 向 NIC56 同时发起 10 条 3 MiB 长流，固定路径，10 条流共享一个 400 Gbit/s 的源端口。50 µs 起，NIC56 消费从 400 降到 100 Gbit/s，持续至完成。看 NIC 实际消费的有效吞吐、逐 QP FCT 和最后完成时间。运行结果如下。
 
 ```bash
-python3 experiments/pretrim/run_victim_rho_dequeue_ecn.py
-python3 experiments/pretrim/run_dequeue_rho_matrix.py
-python3 experiments/pretrim/verify_dequeue_rho_matrix.py
+for cc in dcqcn mprdma_cc nscc; do
+  python3 "$study/compare.py" single10 --cc "$cc" --out "$out"
+done
+cat "$out/single10/dcqcn/seed41-100G/metrics.csv"
+ls "$out"/single10/*/seed41-100G/single10.png
 ```
 
-观察不同 ρ、消费速率和暂停时长下的 Victim FCT、通信完成时间、PFC 暂停、裁剪与重传开销。
+图中依次为实际源发送速率、源端总速率设定或总 cwnd、目的 Leaf 的入口 PG 与 XOFF、出口积压与裁剪水线、每 2 µs 的裁剪数、NIC56 的 host 有效吞吐。Tail 的出口比较按 Shared 字节计，图中单列该曲线。
 
-### Victim 消费速率对照
+### demo2 · 2 打 1 加健康受害流
+
+NIC0、NIC8 各用 10 条 2 MiB QP 向 NIC56 发送。NIC56 在 50–250 µs 降速。55 µs 时，NIC32 向正常消费的 NIC57 发送一条 2 MiB 流。三股数据都经 Spine0 进入 Leaf7，受害流有自己的目的 NIC，却会遇到同一条上游链路的暂停。比较受害流 FCT、20 条受阻流的平均 FCT、Fabric PAUSE 和重传量。
 
 ```bash
-python3 experiments/pretrim/run_victim_dequeue_fourway.py
-python3 experiments/pretrim/report_rho025_consume100_200.py
+for cc in dcqcn mprdma_cc nscc; do
+  python3 "$study/compare.py" incast-victim --cc "$cc" --out "$out"
+done
+cat "$out/incast-victim/dcqcn/seed41-100G/metrics.csv"
 ```
 
-观察固定水线与自适应水线的差异，以及 ρ=0.25 时消费速率 100/200 Gbit/s 对完成时间和 PFC 扩散的影响。
+### 主实验一 · 双组 32 卡 A2A，Strict8
 
-### Permutation
+64 卡按奇偶分成两个 32 卡组，每个 Leaf 各有 4 卡属于每组。每个有向对发送 1 MiB，每个源最多同时有 8 条未完成发送，收到一条完整确认即可补下一条。DCQCN 每 QP 初速 30 Gbit/s，每源首批合计 240 Gbit/s。NIC56 自 50 µs 起持续降速。比较含慢 NIC 的组 JCT、健康组 JCT、健康组有效吞吐、Fabric PAUSE、重传 MiB 和 RTO 次数。每组按首条提交到最后一次有效载荷完成 host 消费计时；每组有 32 × 31 个有向 peer 对，每对 peer 之间 1 MiB，两组合计 1984 MiB。健康组有效吞吐为总通信量除以 JCT。
 
 ```bash
-python3 experiments/pretrim/run_adaptive_permutation.py
-python3 experiments/pretrim/run_permutation_gamma01.py
-python3 experiments/pretrim/run_permutation_immediate.py
+for cc in dcqcn mprdma_cc nscc; do
+  python3 "$study/compare.py" strict8 --cc "$cc" --out "$out"
+done
+cat "$out/strict8/dcqcn/seed41-100G/metrics.csv"
 ```
 
-观察受阻流与健康流 FCT、整体完成时间，以及水线更新时机对 PFC 和裁剪开销的影响。
+### 主实验二 · 64 卡单组热点 MoE Dispatch
 
-## DCQCN 默认参数
-
-每 QP 初速 20 Gbps，恢复周期 30 μs，AI/HAI 为 20/50 Mbps。由 CNP 触发降速时，至少保留原速率的 88%。Leaf 和 Spine 的 ECN 水线均为 250/1500 KiB。[完整参数](experiments/pretrim/dcqcn_default_parameters.json)
-
-## 最新单发送端观测：DCQCN / DCTCP_v / DCTCP_v + Trim
-
-采用 **64 节点 OS1（无超售）、α_ingress=1/16** 拓扑。单 QP 基线与每源 10 QP 属于同一观测模块，各 QP 共享同一条 400 Gbit/s 物理链路。通过降低接收端消费速率触发真实 NIC PFC；无超售减少网络带宽瓶颈的干扰，多 QP 减少单个拥塞窗口对供给速率的限制，便于观察 NIC PFC 的影响。
-
-统一比较 **DCQCN、DCTCP_v、DCTCP_v + Trim（ρ=0.25）**，观察三类指标：
-
-1. **速率**：源端聚合发送、目的端到达/出口发送与 host 消费速率。
-2. **队列与 Buffer**：目的 Leaf TX 积压及接收端缓存占用。
-3. **PFC**：Ingress PG 占用、动态 XOFF/XON 门限及实际暂停/恢复时序。
-
-单 QP 基线：
+64 张卡组成一个专家并行组。每个源向其余 63 张卡发送，最多同时向 8 个目的端通信，共 4032 条消息，每源 3.875 MiB，总计 248 MiB。63 个远端源合计向热点 NIC56 发送 62 MiB，其余字节均分给普通目的。NIC56 从 50 µs 起按 100 Gbit/s 消费。本场景（`moe64`）的 DCQCN 每 QP 初速为 20 Gbit/s。比较整个 Dispatch 的 CCT、热点收齐时间，以及 63 个普通专家的 P50、P95 和最大收齐时间。
 
 ```bash
-python3 experiments/pretrim/run_single_flow_pfc.py
-python3 experiments/pretrim/report_single_flow_pfc.py
-python3 experiments/pretrim/run_single_flow_model.py
-python3 experiments/pretrim/run_single_flow_dcqcn_model.py
-python3 experiments/pretrim/report_single_flow_dcqcn_model.py
+for cc in dcqcn mprdma_cc nscc; do
+  python3 "$study/compare.py" moe64 --cc "$cc" --out "$out"
+done
+cat "$out/moe64/dcqcn/seed41-100G/metrics.csv"
 ```
 
-10 QP 对照、XON 修正验证及 Trim 观测：
+四个入口均支持 `--rate 50|100|200` 和 `--policies`。例如只比较 RDMA 应用事件驱动裁剪前后的结果，可加 `--policies off smart`。Fabric PAUSE 的单位是 link-µs，累计交换机之间各链路的有效暂停时间；最后一跳 NIC 反压单列。
+
+## 旧实验
+
+以下命令从 `experiments/pretrim/` 运行。独立模型使用 `python3 build.py` 构建。历史对照沿用各脚本的负载与 CC 配置。
+
+| 实验 | 启动命令 |
+|---|---|
+| 混合受害流：双 A2A、长流与周期短流 | `python3 run_regular.py --lb ops --trim-threshold off --seed 41 --output runs/hybrid-notrim --execute`；水线对照用 `python3 run_victim_dequeue_fourway.py` |
+| 集合通信调度与规模 | `python3 studies/snapshot_beta/replay.py linear-sync16 off 200 41`；收发各 8 条用 `linear-sync8`，双 QP 用 `linear-sync8-2qp`；16 卡用 `python3 run_a2a16_pair1qp_four_gates.py` |
+| Permutation：置换通信与动态水线 | `python3 run_adaptive_permutation.py`、`python3 run_permutation_immediate.py` |
+| WebSearch：逐流 ECMP 与 DCQCN | `python3 run_regular.py --workload WebSearch --lb ecmp --load 0.7 --trim-threshold off --output runs/web70-normal --execute` |
+| 单源与 incast：速率、窗口及队列 | `python3 run_single_flow_model.py`、`python3 run_single_flow_dcqcn_model.py`；四源汇聚用 `python3 dcqcn_nvidia_incast.py --flow-mib 5 --output runs/incast-4to1` |
+| 历史单源 10 QP 曲线 | `python3 run_ten_qp_dctcp_model.py`、`python3 run_ten_qp_dcqcn_model.py` |
+| 入口余量、共享缓存与出队 ECN | `python3 run_ingress_margin_rho.py`、`python3 run_dequeue_rho_matrix.py` |
+| Headroom 与 XON | `python3 run_headroom_xon_regression.py` |
+| 可靠恢复、端侧流控与恢复通知 | `python3 -m unittest discover -s tests -p test_pretrim_fc_network.py`、`python3 -m unittest discover -s tests -p test_event_resume_network.py` |
+| 有损交换 | `python3 -m unittest discover -s tests -p test_lossy_switch.py` |
+
+**Chakra / ASTRA 输入。** 设置 `ASTRA_ROOT` 指向已初始化子模块的 ASTRA-Sim 源码，然后运行：
 
 ```bash
-python3 experiments/pretrim/run_ten_qp_dctcp_model.py
-python3 experiments/pretrim/run_ten_qp_dcqcn_model.py
-python3 experiments/pretrim/run_headroom_xon_regression.py
-python3 experiments/pretrim/plot_ten_qp_cc_three_metrics.py
-python3 experiments/pretrim/run_ten_qp_rho025_four_panels.py
+cmake -S astra_rdma -B .build/astra -DASTRA_ROOT="$ASTRA_ROOT"
+cmake --build .build/astra --target AstraSim_RDMA_HTSim -j4
+python3 astra_rdma/run_validation.py --astra-root "$ASTRA_ROOT" --case full64 --binary .build/astra/AstraSim_RDMA_HTSim --out runs/astra64
 ```
-
-## 待复现：64 节点 OS1 Victim 实验
-
-后续可沿用上述 **OS1、α_ingress=1/16、每源多 QP** 配置，在统一包含 XON 触发修正和 ECN 出队标记的模型下，复现无裁剪、固定水线和 ρ 自适应水线的 Victim 对照。重点复核 Victim FCT、PFC 扩散、队列积压及裁剪恢复代价。**此项尚未执行**，当前单发送端观测不能替代 Victim 实验结论。
-
-## 独立仿真的裁剪配置
-
-**Ingress** 按 Leaf 出口的数据优先级独立控制。观察到该出口被下游 PFC 暂停后，检查同优先级、且有完整数据包驻留在该出口的入口 PG。任一关联 PG 的占用达到 `max(0, 动态 XOFF − 192 KiB)`，即开启该出口的裁剪。开启后即使 PG 回落，也持续裁剪新到达该出口的完整数据包。**观察到出口解除暂停时立即关闭**。物理 PFC 仍按自身的 XOFF、XON 和 headroom 条件恢复。
-
-| 裁剪方式 | 独立仿真入口 | 决策依据 |
-|---|---|---|
-| 固定出口水线 | `--trim-threshold 100` | 预计入队后的 TX 占用超过 100 KiB 时裁剪。水线为 0 时，已观察到 PAUSE 的出口裁剪每个新到的完整包。 |
-| ρ 出口水线 | `--trim-ingress-rho 0.25` | 识别到暂停时安装 `K = floor[ρ × max(min_margin, 0) / (1 + α)]`，随后逐包比较预计 TX 占用与 K。 |
-| Egress 余量水线 | `--trim-tx-margin-kib 192` | 识别到暂停时安装 `K = max(0, min_margin − 192 KiB)`，随后逐包比较预计 TX 占用与 K。 |
-| Ingress 门控 | `--trim-ingress-margin-kib 192` | 实时检查关联 PG，达到开启线后保持至观察到该出口恢复。 |
-
-`min_margin` 为同优先级入口 PG 到动态 XOFF 的最小余量。绝对出口水线在同一次观测到的暂停中只安装一次。独立入口缺省采用固定 100 KiB，`--trim-threshold off` 关闭提前裁剪。ASTRA 和 Direct 入口用 `--trim-policy ingress` 选择 Ingress，余量默认 192 KiB。
-
-### PFC 观测时序
-
-裁剪方式与 PFC 检测模型可独立选择。两种模型都读取实时队列和动态 XOFF，额外水线安装时延为零。
-
-- `--trim-execution-model ideal` 为默认值，出口实际暂停和恢复均在事件发生时可见。
-- `--trim-execution-model polled` 默认每 2 μs 采样一次，1 μs 后返回样本。持续的状态改变在 1–3 μs 后可见，短于采样间隔的完整暂停可能漏检。Ingress 在首个显示恢复的样本返回时关闭。
-
-## Chakra / ASTRA输入与直接A2A输入
-
-两种入口共用 RDMA 网络模型。`AstraSim_RDMA_HTSim` 接收由 Chakra 和 ASTRA 展开的通信，`Direct_RDMA_HTSim` 在本地生成 A2A。两者均支持 Ingress、出口水线及理想或轮询检测。[输入、调度和参数说明](docs/ASTRA_TRIM_PARITY.md)

@@ -8,7 +8,7 @@ class WindowCcTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as td:
    p=Path(td)/'traffic.csv';rows=[dict(flow=f'f{i}',role='background',communication_group='probe',src=i*16,dst=127,spine=ecmp(41,i*16,127),payload_bytes=1048576,start_us=100,qp_wire_pacing_gbps=400) for i in range(8)];write(p,rows)
    a=argparse.Namespace(workload='WebSearch',lb='ecmp',seed=41,transport='unordered',sender_cap=0,rx_window=128,normal=True,lb_implementation='legacy',study_end_us=10000,trim_threshold_kib='off')
-   for cc in ('dctcp_variant','nscc'):
+   for cc in ('mprdma_cc','nscc'):
     for lb in ('ecmp','reps','ops'):
      with self.subTest(cc=cc,lb=lb):
       cmd=command(a,p);cmd[cmd.index('--lb')+1]=lb;cmd[cmd.index('--trace-level')+1]='full';cmd+=['--window-cc',cc,'--ecn-bdp-profile','uet','--ecn-scope','all','--dcqcn-pacing','qp','--pfc-headroom-kib','128']

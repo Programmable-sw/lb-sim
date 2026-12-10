@@ -56,7 +56,7 @@ def collect(d, scale, lb, fault, reused=False):
     assert len(flows) == {'1to1':1,'4a2a':12,'16a2a':240}[scale]
     dispatch = [e for e in cfg if e['event'] == 'hybrid_qp_config']
     assert len(dispatch) == len(flows)
-    assert all(e['lb'] == lb and e['cc'] == 'dctcp_variant' for e in dispatch)
+    assert all(e['lb'] == lb and e['cc'] == 'mprdma_cc' for e in dispatch)
     if lb == 'ops':
         assert len(paths) == len(flows) and all(len(v) == 8 for v in paths.values())
     if paths:

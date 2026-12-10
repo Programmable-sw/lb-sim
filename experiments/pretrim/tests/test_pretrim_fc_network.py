@@ -8,7 +8,7 @@ class FlowControlNetworkTests(unittest.TestCase):
   c=json.loads((BASE/f'tests/fixtures/{lb}.json').read_text())['args']
   c[c.index('--traffic-csv')+1]=str(BASE/'tests/fixtures/reliability.csv')
   c[c.index('--trim-threshold')+1]='100'
-  c+=['--lb-implementation','artifact','--a2a-cc','dctcp_variant','--pretrim-flow-control','on']
+  c+=['--lb-implementation','artifact','--a2a-cc','mprdma_cc','--pretrim-flow-control','on']
   if fast:c+=['--pretrim-fc-fast-resume','on']
   if extra:c+=['--pretrim-fc-extra-probe','on']
   if fault!='none':c+=['--unordered-test-fault',fault]
