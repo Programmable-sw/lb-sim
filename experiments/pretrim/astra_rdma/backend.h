@@ -24,7 +24,7 @@ struct BackendConfig {
     std::optional<uint64_t> trim_margin_bytes;
     double trim_poll_us=2,trim_read_delay_us=1;
     bool uses_sampled_coefficient() const {
-        return trim_policy=="pause-alpha" || trim_policy=="fixed-1over128";
+        return trim_policy=="smart1" || trim_policy=="smart2" || trim_policy=="smart3" || trim_policy=="pause-alpha" || trim_policy=="fixed-1over128";
     }
     uint64_t effective_trim_margin_bytes() const {
         return trim_margin_bytes.value_or((uses_sampled_coefficient() ? 192 : 256) * 1024);

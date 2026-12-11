@@ -56,21 +56,40 @@ def measure(lines, schedule, policy):
         elif event == "pause_alpha_gate":
             port, t = e["port"], e["time_us"]
             last, paused = states.get(port, (-1, False))
-            if (policy not in ("smart", "fixed") or e["paused"] == paused or t <= last
+            if (policy not in ("smart", "fixed", "smart1", "smart2", "smart3") or e["paused"] == paused or t <= last
                     or t != e["sample_us"] + 1 or e["sample_us"] % 1):
                 raise ValueError(f"unexpected PAUSE transition on {port} at {t} us")
             epoch = episodes.get(port, 0)
             if e["paused"]:
                 epoch += 1
                 free = e["sampled_free"]
-                if e["xoff"] != 8192 + free // 16:
+                expected_xoff = 8192 + free // 16
+                if policy in ("smart1", "smart2", "smart3"):
+                    expected_xoff = expected_xoff // 256 * 256
+                if e["xoff"] != expected_xoff:
                     raise ValueError(f"inconsistent occupancy snapshot on {port}")
-                usable = max(0, e["xoff"] - e["pg"] - 192 * 1024)
-                d = next((v for v in installations if e["capacity"] <= v * (e["sample_q"] + 16 * usable // 17)), None)
-                if (e["divisor"], e["within_budget"]) != (128 if policy == "fixed" else (d or 128), d is not None):
+                if policy in ("smart1", "smart2", "smart3"):
+                    if free % 256 or e["pg"] % 256:
+                        raise ValueError("non-cell-aligned register snapshot")
+                    margin = max(0, e["xoff"] - e["pg"])
+                    d = next((v for v in installations if free and v * margin >= free), None)
+                else:
+                    usable = max(0, e["xoff"] - e["pg"] - 192 * 1024)
+                    d = next((v for v in installations if e["capacity"] <= v * (e["sample_q"] + 16 * usable // 17)), None)
+                expected = (128 if policy == "fixed" else (d or 128), d is not None)
+                if policy == "smart1":
+                    if e["sample_q"] % 256 or e["absolute_limit"] != margin:
+                        raise ValueError("incorrect absolute cell threshold")
+                    expected = (0, True)
+                elif policy == "smart3":
+                    if e["pg"] <= (3 * expected_xoff // 4 // 256) * 256:
+                        raise ValueError("ingress gate opened below trigger")
+                    expected = (128, True)
+                if (e["divisor"], e["within_budget"]) != expected:
                     raise ValueError(f"incorrect coefficient on {port} at {t} us")
-                installations[e["divisor"]] += 1
-                insufficient += d is None
+                if e["divisor"]:
+                    installations[e["divisor"]] += 1
+                insufficient += not e["within_budget"]
                 zero_free += free == 0
             elif e["divisor"] != 0:
                 raise ValueError(f"coefficient retained after resume on {port}")
@@ -98,7 +117,7 @@ def measure(lines, schedule, policy):
             or not all(budget[k] for k in ("receiver_delivery_valid", "final_drained", "run_valid"))
             or budget["admission_drops"]):
         raise ValueError("incomplete delivery or invalid simulation")
-    if policy in ("smart", "fixed"):
+    if policy in ("smart", "fixed", "smart1", "smart2", "smart3"):
         if trim_count != summary["trimmed_packets"] or any(paused for _, paused in states.values()):
             raise ValueError("final gate state or trim counter mismatch")
     costs = dict(fabric_link_us=reports["pause_summary"]["fabric_pause_link_us"],
@@ -137,7 +156,7 @@ def measure(lines, schedule, policy):
     counts = dict(delivered_unique_bytes=summary["delivered_unique_bytes"],
                   final_drained=budget["final_drained"], messages=messages,
                   same_leaf_pairs=sum(s // 8 == d // 8 for s, d in ends))
-    if policy in ("smart", "fixed"):
+    if policy in ("smart", "fixed", "smart1", "smart2", "smart3"):
         counts.update(installs_by_divisor=installations, insufficient_budget=insufficient, zero_free=zero_free)
     return dict(**counts, **qa, healthy_us=jct[1], blocked_us=jct[0], total_us=max(jct),
                 **costs, victim_pair_p99_us=victims[math.ceil(.99 * len(victims)) - 1],
@@ -147,7 +166,7 @@ def measure(lines, schedule, policy):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("schedule", choices=("strict8", "single10", "moe64", "incast-victim", "linear-sync8", "linear-sync16", "linear-sync8-2qp"))
-    parser.add_argument("policy", type=policy_name, choices=("off", "tail", "smart", "fixed"))
+    parser.add_argument("policy", type=policy_name, choices=("off", "tail", "smart", "fixed", "smart1", "smart2", "smart3"))
     parser.add_argument("rate", choices=("50", "100", "200"))
     parser.add_argument("seed", choices=("41", "42"))
     parser.add_argument("--cc",choices=("mprdma_cc","nscc","dcqcn"),default="mprdma_cc")

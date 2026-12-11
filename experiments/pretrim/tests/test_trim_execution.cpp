@@ -3,6 +3,21 @@
 #include <cassert>
 using namespace pretrim;
 int main() {
+ const auto smart2=TrimThresholdPolicy::Smart2;
+ assert(register_bytes(0,smart2)==0 && register_bytes(255,smart2)==0);
+ assert(register_bytes(256,smart2)==256 && register_bytes(257,smart2)==256);
+ assert(register_bytes(511,smart2)==256 && register_bytes(512,smart2)==512);
+ assert(register_bytes(257,TrimThresholdPolicy::Smart1)==512);
+ assert(register_pause_alpha(1<<20,65536,0).divisor==16);
+ assert(register_pause_alpha(1<<20,65535,0).divisor==32);
+ assert(!register_pause_alpha(1<<20,8192,8193).within_budget);
+ assert(floor_cell(511)==256);
+ const uint64_t boundary=192*1024;
+ assert(!ingress_risk_gate(true,false,boundary,256*1024));
+ assert(ingress_risk_gate(true,false,boundary+256,256*1024));
+ assert(ingress_risk_gate(true,true,boundary-32768+256,256*1024));
+ assert(!ingress_risk_gate(true,true,boundary-32768,256*1024));
+ assert(!ingress_risk_gate(false,true,boundary+256,256*1024));
  const uint64_t pool=16*1024*1024, guard=192*1024;
  for(unsigned d=2;d<=128;d*=2){
   auto exact=relative_pause_alpha(pool,pool/d,guard,0,guard);

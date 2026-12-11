@@ -28,9 +28,9 @@
 make -C experiments/pretrim/studies/snapshot_beta -j4 all ndp
 ```
 
-实验配置与启动入口：[run.sh](run.sh)（`./run.sh`）。
+实验配置与启动入口：[run.sh](run.sh)（`./run.sh`）。`RATES=(50 100 200)` 一次跑三档，单档写作 `RATES=(100)`。
 
-**输出目录**　`experiments/pretrim/results/local/<实验名>/`
+**输出目录**　`experiments/pretrim/results/local/<实验名>/`。多档合并输出一张对比图和一份完整指标表，文件名为 `rate_sweep_*.png` 和 `rate_sweep_*.csv`。
 
 | 对照方案 | 交换机和端侧行为 |
 |---|---|
@@ -38,7 +38,12 @@ make -C experiments/pretrim/studies/snapshot_beta -j4 all ndp
 | `tail` · Tail trimming | 所有交换机数据出口配置 αₑ=1。新包会使出口 Shared 占用超过准入后的剩余 Shared 时，以裁剪代替尾丢；触发条件与下游 PAUSE 独立。 |
 | `fixed` · 固定系数裁剪 | Leaf 检测到下游 PFC 暂停后，预计出口队深超过当前空闲共享池的 1/128 即裁剪。采样、读取延迟及退出条件与自适应方案相同。 |
 | `smart` · 事件驱动裁剪 | Leaf 观测到目的 NIC 的 PAUSE 后，按入口余量选出口系数，恢复后撤销。与前两项共用同一 CC、MMU、PFC 和负载。 |
+| `smart1` · 绝对出口水线 | 识别到 PAUSE 时安装 T = margin，持续到观测到恢复。已有出口积压计入与 T 比较的预计队深。 |
+| `smart2` · 相对出口水线 | 识别到 PAUSE 时将 margin/F₀ 向下映射到 1/2 至 1/128 的离散系数，之后 T = α × 当前剩余池。F₀ 为同批采样的剩余池，最低档饱和为 1/128。 |
+| `smart3` · 入口占用边界 | 出口 PAUSE 且同优先级最大 PG 占用超过 ¾ × XOFF 时，启用 T = 当前剩余池/128。观察到出口恢复或最大 PG 降至触发线减 32 KiB 时关闭。 |
 | `ndp` · 原生 NDP | 交换机的数据队列 8 个 MTU，超额裁剪，优先转发包头。接收端收到完整包回 ACK，收到裁剪头回 NACK 请求重传，再用 PULL 告诉源端何时可以继续发包。 |
+
+smart1–3 使用 1 μs 轮询和 1 μs 读回。smart2 的寄存器每满 256 B 计一格，PG、出口深度和空闲池按整格读取；smart1 和 smart3 的读数按 256 B 向上取整，计算出的水线向下取整到整格。margin = max(0, XOFF − 同优先级最大 PG 占用)，预计出口深度严格超过 T 才裁剪。
 
 NDP 单独运行整套传输协议。每张 NIC 为所有入流共享一个 PULL 调度器，按 396 Gbit/s 的节奏发放发送许可；慢 NIC 的 host 仍按实验设定的速率取走数据。接收缓存满时会拒收完整包。NDP 不启用 PFC，所以 Fabric PAUSE 一栏留空，PULL 和拒收次数单列。
 

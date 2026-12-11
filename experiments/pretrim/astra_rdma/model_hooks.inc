@@ -29,10 +29,13 @@ void astra_snapshot(){
   auto state=trim_observed.find(port);
   auto divisor=state!=trim_observed.end()&&state->second.paused?state->second.pause_alpha_divisor:0;
   if(tail_enabled())divisor=1;
-  const uint64_t active_threshold=divisor?free/divisor:0;
+  const uint64_t trim_free=pretrim::cell_threshold(trim_threshold_policy)?pretrim::register_bytes(free,trim_threshold_policy):free;
+  const bool threshold_active=divisor || (state!=trim_observed.end() && state->second.paused && trim_threshold_policy==pretrim::TrimThresholdPolicy::Smart1);
+  uint64_t active_threshold=divisor?trim_free/divisor:threshold_active?state->second.limit:0;
+  if(pretrim::cell_threshold(trim_threshold_policy))active_threshold=pretrim::floor_cell(active_threshold);
   cout<<"{\"event\":\"fixed_sender_sample\",\"time_us\":"<<timeAsUs(ev.now())
       <<",\"wire_bytes\":"<<astra_fixed_wire<<",\"rate_gbps\":"<<rate<<",\"cwnd_bytes\":"<<cwnd
-      <<",\"divisor\":"<<divisor<<",\"active_threshold_bytes\":"<<active_threshold
+      <<",\"threshold_active\":"<<(threshold_active?"true":"false")<<",\"divisor\":"<<divisor<<",\"active_threshold_bytes\":"<<active_threshold
       <<",\"egress_shared_bytes\":"<<(tail_enabled()?to_string(tail_egress_shared(owner,port)):"null")
       <<",\"trims\":"<<trim_count<<"}\n";
  }

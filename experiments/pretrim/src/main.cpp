@@ -555,17 +555,29 @@ void paced_send(shared_ptr<SimPacket>p,bool retransmission,uint64_t generation){
   string owner=port.substr(0,port.find('-'));auto& state=trim_observed[port];
   // Install the threshold when the PFC sample becomes visible.
   const bool pause_alpha=pretrim::uses_pause_alpha(trim_threshold_policy);
+  if(trim_threshold_policy==pretrim::TrimThresholdPolicy::Smart3){
+   const auto& c=trim_beta_batch.at(owner);
+   sampled_pause=pretrim::ingress_risk_gate(sampled_pause,state.paused,c.pg,c.xoff);
+  }
   bool changed=state.sample(sampled_pause,sampled_at,[this,pause_alpha](){return pause_alpha?UINT64_MAX:trim_threshold_bytes;});
   if(pause_alpha && changed){
    const auto& c=trim_beta_batch.at(owner);
    pretrim::PauseAlpha selection{0,false};
-   if(state.paused)selection=pretrim::relative_pause_alpha(mmu_shared_capacity(owner),sampled_q,c.xoff,c.pg,trim_ingress_margin_bytes);
+   if(state.paused && trim_threshold_policy==pretrim::TrimThresholdPolicy::Smart1){
+    state.limit=c.xoff>c.pg?c.xoff-c.pg:0;
+    selection={0,true};
+   }else if(state.paused && trim_threshold_policy==pretrim::TrimThresholdPolicy::Smart3)
+    selection={128,true};
+   else if(state.paused && trim_threshold_policy==pretrim::TrimThresholdPolicy::Smart2)
+    selection=pretrim::register_pause_alpha(c.sampled_free,c.xoff,c.pg);
+   else if(state.paused)selection=pretrim::relative_pause_alpha(mmu_shared_capacity(owner),sampled_q,c.xoff,c.pg,trim_ingress_margin_bytes);
    if(state.paused && trim_threshold_policy==pretrim::TrimThresholdPolicy::FixedAlpha128)
     selection.divisor=128;
    state.pause_alpha_divisor=selection.divisor;
    cout<<"{\"event\":\"pause_alpha_gate\",\"port\":\""<<port<<"\",\"time_us\":"<<timeAsUs(ev.now())
        <<",\"sample_us\":"<<timeAsUs(sampled_at)<<",\"episode\":"<<state.episode<<",\"paused\":"<<(state.paused?"true":"false")
        <<",\"pg\":"<<c.pg<<",\"xoff\":"<<c.xoff<<",\"sampled_free\":"<<c.sampled_free
+       <<",\"absolute_limit\":"<<(state.limit==UINT64_MAX?"null":to_string(state.limit))
        <<",\"sample_q\":"<<sampled_q<<",\"capacity\":"<<mmu_shared_capacity(owner)<<",\"divisor\":"<<selection.divisor<<",\"within_budget\":"<<(selection.within_budget?"true":"false")
        <<",\"cumulative_trims\":"<<snapshot_trims<<"}\n";
   }
@@ -586,13 +598,20 @@ void paced_send(shared_ptr<SimPacket>p,bool retransmission,uint64_t generation){
   if(pause_alpha){
    for(int leaf=0;leaf<leaf_count;++leaf){
     const string owner="leaf"+to_string(leaf);
-    const uint64_t pg=trim_max_pg(owner),xoff=trim_current_xoff(owner);
-    batch.emplace(owner,pretrim::PauseSample{pg,xoff,mmu_shared_capacity(owner)-mmu_shared_used(owner)});
+    uint64_t pg=trim_max_pg(owner),free=mmu_shared_capacity(owner)-mmu_shared_used(owner);
+    uint64_t xoff=trim_current_xoff(owner);
+    if(pretrim::cell_threshold(trim_threshold_policy)){
+     pg=pretrim::register_bytes(pg,trim_threshold_policy);
+     free=pretrim::register_bytes(free,trim_threshold_policy);
+     xoff=pretrim::floor_cell(8*KiB+free/8);
+    }
+    batch.emplace(owner,pretrim::PauseSample{pg,xoff,free});
    }
   }
   for(int leaf=0;leaf<leaf_count;++leaf)for(int n=0;n<nics_per_leaf;++n){
    string port="leaf"+to_string(leaf)+"-nic"+to_string(leaf*nics_per_leaf+n);
-   sampled.emplace_back(port,data_port_paused[port],pause_alpha?special_q(port):0);
+   auto q=pause_alpha?special_q(port):0;
+   sampled.emplace_back(port,data_port_paused[port],pretrim::cell_threshold(trim_threshold_policy)?pretrim::register_bytes(q,trim_threshold_policy):q);
   }
   auto sampled_at=ev.now();
   schedule(sampled_at+timeFromUs(trim_pfc_read_delay_us),[this,sampled,sampled_at,batch]() mutable {
@@ -616,8 +635,11 @@ void paced_send(shared_ptr<SimPacket>p,bool retransmission,uint64_t generation){
    auto it=trim_observed.find(port);
    if(it!=trim_observed.end()){observed_episode=it->second.episode;limit_sample_time=it->second.sample_time;}
   }
-  if(observed_gate && pretrim::uses_pause_alpha(trim_threshold_policy)){
-   active_threshold=(mmu_shared_capacity(owner)-mmu_shared_used(owner))/trim_observed.at(port).pause_alpha_divisor;
+  if(observed_gate && pretrim::uses_pause_alpha(trim_threshold_policy) && trim_observed.at(port).pause_alpha_divisor){
+   uint64_t free=mmu_shared_capacity(owner)-mmu_shared_used(owner);
+   if(pretrim::cell_threshold(trim_threshold_policy))free=pretrim::register_bytes(free,trim_threshold_policy);
+   active_threshold=free/trim_observed.at(port).pause_alpha_divisor;
+   if(pretrim::cell_threshold(trim_threshold_policy))active_threshold=pretrim::floor_cell(active_threshold);
   }
   const uint64_t trim_threshold_bytes=active_threshold; // Existing decision/trim logs must report the installed threshold.
   const bool effective_trim_gate=observed_gate;

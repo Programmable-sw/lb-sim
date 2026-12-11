@@ -5,7 +5,8 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 
 POLICY_COLORS = {"off": "#748BA3", "ndp": "#BBAB82", "tail": "#829B89",
-                 "fixed": "#998BA6", "smart": "#BE907C"}
+                 "fixed": "#998BA6", "smart": "#BE907C", "smart1": "#A7905D",
+                 "smart2": "#587891", "smart3": "#976F83"}
 TIMES = {
     "single10": [("Mean FCT", "mean_fct_us"), ("Last QP", "total_us")],
     "incast-victim": [("Victim FCT", "victim_fct_us"), ("Blocked\nmean FCT", "incast_mean_fct_us"),
@@ -64,3 +65,40 @@ def render(directory, schedule, rows, cc, label_values=False):
             fig.savefig(directory / (filename + ".pdf"), bbox_inches="tight")
             fig.savefig(directory / (filename + ".png"), bbox_inches="tight", dpi=600)
             plt.close(fig)
+
+
+def render_sweep(path, schedule, rows, label_values=False):
+    panels = [(label.replace("\n", " ") + " (µs)", key) for label, key in TIMES[schedule]]
+    panels += [("Fabric PAUSE (link-µs)", "fabric_link_us"), ("Retransmission (MiB)", "retx_mib")]
+    if schedule == "strict8":
+        panels.append(("Healthy throughput (Tbit/s)", "healthy_tbps"))
+    rates = list(dict.fromkeys(row["slow_nic_gbps"] for row in rows))
+    policies = list(dict.fromkeys(row["policy"] for row in rows))
+    fig, grid = plt.subplots((len(panels) + 1) // 2, 2, squeeze=False,
+                             figsize=(11, 1.7 * len(panels) + 1), constrained_layout=True)
+    width = .8 / len(policies)
+    for ax, (label, key) in zip(grid.flat, panels):
+        for row in rows:
+            policy = row["policy"]
+            x = rates.index(row["slow_nic_gbps"]) + (policies.index(policy) - (len(policies)-1)/2) * width
+            value = row[key]
+            if value is None:
+                ax.text(x, 0, "N/A", rotation=90, ha="center", va="bottom", fontsize=7)
+                continue
+            ax.bar(x, value, width, color=POLICY_COLORS[policy])
+            if label_values:
+                ax.annotate(f"{value:.2f}", (x, value), xytext=(0, 2), textcoords="offset points",
+                            rotation=90, ha="center", va="bottom", fontsize=7)
+        ax.set_xticks(range(len(rates)))
+        ax.set_xticklabels(rates)
+        ax.set_xlim(-.5, len(rates)-.5)
+        ax.set_ylim(0, max(1, ax.get_ylim()[1] * (1.3 if label_values else 1)))
+        ax.set_xlabel("Slow NIC consumption (Gbit/s)")
+        ax.set_ylabel(label)
+    if len(panels) % 2:
+        grid.flat[-1].set_visible(False)
+    grid.flat[0].legend(handles=[Patch(color=POLICY_COLORS[p], label=p) for p in policies],
+                        fontsize=8, ncol=min(3, len(policies)))
+    fig.suptitle(rows[0]["scene"] + " · NIC rate sweep")
+    fig.savefig(path, dpi=180)
+    plt.close(fig)

@@ -31,6 +31,9 @@ struct Backend::Impl {
   trim_new_policy_explicit=true;
   trim_threshold_policy=c.trim_policy=="tail"?pretrim::TrimThresholdPolicy::Tail:
     c.trim_policy=="fixed-1over128"?pretrim::TrimThresholdPolicy::FixedAlpha128:
+    c.trim_policy=="smart1"?pretrim::TrimThresholdPolicy::Smart1:
+    c.trim_policy=="smart2"?pretrim::TrimThresholdPolicy::Smart2:
+    c.trim_policy=="smart3"?pretrim::TrimThresholdPolicy::Smart3:
     c.trim_policy=="pause-alpha"?pretrim::TrimThresholdPolicy::PauseAlpha:
     pretrim::TrimThresholdPolicy::Fixed;
   trim_ingress_margin_bytes=c.effective_trim_margin_bytes();

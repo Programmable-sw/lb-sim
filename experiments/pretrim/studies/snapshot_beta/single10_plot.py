@@ -30,7 +30,7 @@ def extract(lines, metrics, output):
             s, q = sender[time], queue[time]
             if any(p["ingress"] != 8 and p["bytes"] for p in q["pgs"]):
                 raise ValueError("sampled payload traversed an unexpected Leaf7 ingress")
-            threshold = q["shared_free"] // s["divisor"] if s["divisor"] else None
+            threshold = s["active_threshold_bytes"] if s.get("threshold_active",s["divisor"]) else None
             shared = s.get("egress_shared_bytes")
             tx, host, trims = s["wire_bytes"], q["host_payload_bytes"], s["trims"]
             writer.writerow([time, (tx - previous_tx) * .004, s["rate_gbps"], s["cwnd_bytes"] / 1024,
